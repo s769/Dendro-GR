@@ -68,8 +68,13 @@ message(STATUS "Compiler Flags: ${ARCH_FLAGS}")
 # endif()
 
 
-# then we need to enable CUDA based on the user options
+# then we need to enable CUDA or HIP based on the user options
 option(WITH_CUDA "Build dendro with CUDA" OFF)
+option(WITH_HIP "Build dendro with HIP (hipify-on-the-fly)" OFF)
+
+if(WITH_CUDA AND WITH_HIP)
+  message(FATAL_ERROR "Enable at most one of WITH_CUDA or WITH_HIP.")
+endif()
 
 if(WITH_CUDA)
   enable_language(CUDA)
@@ -78,6 +83,21 @@ if(WITH_CUDA)
   if(NOT CMAKE_CUDA_FLAGS MATCHES "-fopenmp")
     set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xcompiler -fopenmp")
   endif()
+elseif(WITH_HIP)
+  enable_language(HIP)
+  find_package(hip REQUIRED)
+  list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake-modules")
+  include(HipifyHelpers)
+  if(NOT CMAKE_HIP_ARCHITECTURES)
+    set(CMAKE_HIP_ARCHITECTURES "gfx90a" CACHE STRING "HIP GPU architectures" FORCE)
+  endif()
+  if(NOT CMAKE_HIP_FLAGS MATCHES "-fgpu-rdc")
+    set(CMAKE_HIP_FLAGS "${CMAKE_HIP_FLAGS} -fgpu-rdc")
+  endif()
+  if(NOT CMAKE_HIP_FLAGS MATCHES "-fopenmp")
+    set(CMAKE_HIP_FLAGS "${CMAKE_HIP_FLAGS} -fopenmp")
+  endif()
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} --hip-link -fgpu-rdc --offload-arch=${CMAKE_HIP_ARCHITECTURES}")
 endif()
 
 # =============================

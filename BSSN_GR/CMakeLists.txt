@@ -110,7 +110,7 @@ if(DEFINED CHECK_GIT_INCLUDE_PATH)
 endif()
 
 target_include_directories(bssn_common PUBLIC ${BSSN_INCLUDE_DIRS})
-target_compile_options(bssn_common PUBLIC -fext-numeric-literals)
+target_compile_options(bssn_common PUBLIC $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fext-numeric-literals>)
 
 if(WITH_CUDA)
   set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xcudafe --diag_suppress=177")
@@ -141,6 +141,47 @@ if(WITH_CUDA)
 
   target_include_directories(bssn_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cuda/include)
   target_include_directories(bssn_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/cuda_gr/include)
+elseif(WITH_HIP)
+  set(BSSN_HIPIFY_OUT "${CMAKE_CURRENT_BINARY_DIR}/hipified_bssn")
+  file(MAKE_DIRECTORY "${BSSN_HIPIFY_OUT}/cuda")
+  if(NOT EXISTS "${BSSN_HIPIFY_OUT}/cuda/scripts")
+    file(CREATE_LINK "${CMAKE_CURRENT_SOURCE_DIR}/cuda/scripts" "${BSSN_HIPIFY_OUT}/cuda/scripts" SYMBOLIC)
+  endif()
+  if(NOT EXISTS "${BSSN_HIPIFY_OUT}/src")
+    file(CREATE_LINK "${CMAKE_CURRENT_SOURCE_DIR}/src" "${BSSN_HIPIFY_OUT}/src" SYMBOLIC)
+  endif()
+
+  file(GLOB BSSN_CUDA_HEADERS
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda/include/*.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda/include/*.h"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda_gr/include/*.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda_gr/include/*.h"
+  )
+  set(BSSN_COMMON_CUDA_SRCS
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda_gr/src/rhs_cuda.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda_gr/src/cudaUtils.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda_gr/src/derivs.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda_gr/src/rhs_bssn.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda_gr/src/params_cu.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda_gr/src/profile_gpu.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda_gr/src/bssn_rhs_deriv_mem_cuda.cpp"
+  )
+  hipify_directory(
+      BASE_CUDA_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
+      OUTPUT_HIP_DIR "${BSSN_HIPIFY_OUT}"
+      GENERATED_HIP_SOURCES_VAR BSSN_COMMON_HIP_SRCS
+      GENERATED_HIP_HEADERS_VAR BSSN_HIP_HEADERS
+      INPUT_FILES_LIST ${BSSN_CUDA_HEADERS} ${BSSN_COMMON_CUDA_SRCS}
+  )
+
+  add_custom_target(bssn_hipify_headers DEPENDS ${BSSN_HIP_HEADERS})
+  add_dependencies(bssn_common bssn_hipify_headers)
+
+  target_sources(bssn_common PRIVATE ${BSSN_COMMON_HIP_SRCS})
+  target_include_directories(bssn_common PUBLIC BEFORE
+      "${BSSN_HIPIFY_OUT}/cuda/include"
+      "${BSSN_HIPIFY_OUT}/cuda_gr/include"
+  )
 endif()
 
 target_link_libraries(bssn_common PUBLIC dendro5 MPI::MPI_CXX GSL::gsl toml11::toml11 dendro_git_version_and_date)
@@ -179,7 +220,7 @@ macro(bssn_add_executable TARGET_NAME)
   add_executable(${TARGET_NAME} ${ARGN})
   target_link_libraries(${TARGET_NAME} PRIVATE
       bssn_common dendro5 MPI::MPI_CXX GSL::gsl toml11::toml11 m dendro_git_version_and_date)
-  target_compile_options(${TARGET_NAME} PRIVATE -fext-numeric-literals)
+  target_compile_options(${TARGET_NAME} PRIVATE $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fext-numeric-literals>)
 endmacro()
 
 bssn_add_executable(bssnSolver src/bssngr_main.cpp src/bssnAEH.cpp src/bssnCtx.cpp)
@@ -222,6 +263,54 @@ if(WITH_CUDA)
   bssn_add_cuda_executable(tl_Ricci_test cuda/src/tl_Ricci_test.cu)
   bssn_add_cuda_executable(bssnSolverCUDA cuda/src/gr_cuda.cu cuda/src/bssnCtxGPU.cu cuda/src/meshReplay.cpp cuda/src/compact_bdy.cu)
   bssn_add_cuda_executable(bssnWSTestCUDA cuda/src/gr_scaling.cu cuda/src/bssnCtxGPU.cu cuda/src/meshReplay.cpp cuda/src/compact_bdy.cu)
+elseif(WITH_HIP)
+  set(BSSN_EXE_CUDA_SRCS
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda/src/rhs_test.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda/src/derivs_test.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda/src/compact_bdy.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda/src/gr_cuda.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda/src/gr_scaling.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/cuda/src/bssnCtxGPU.cu"
+  )
+  hipify_directory(
+      BASE_CUDA_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
+      OUTPUT_HIP_DIR "${BSSN_HIPIFY_OUT}"
+      GENERATED_HIP_SOURCES_VAR BSSN_EXE_HIP_SRCS
+      GENERATED_HIP_HEADERS_VAR BSSN_EXE_HIP_HDRS
+      INPUT_FILES_LIST ${BSSN_EXE_CUDA_SRCS}
+  )
+
+  macro(bssn_add_hip_executable TARGET_NAME)
+    add_executable(${TARGET_NAME} ${ARGN})
+    add_dependencies(${TARGET_NAME} bssn_hipify_headers)
+    target_include_directories(${TARGET_NAME} PRIVATE BEFORE
+        "${BSSN_HIPIFY_OUT}/cuda/include"
+        "${BSSN_HIPIFY_OUT}/cuda_gr/include"
+        ${BSSN_INCLUDE_DIRS}
+    )
+    target_compile_definitions(${TARGET_NAME} PRIVATE DENDRO_DVEC_INDEX_64)
+    target_link_libraries(${TARGET_NAME} PRIVATE
+        bssn_common dendro5 MPI::MPI_CXX GSL::gsl toml11::toml11 m dendro_git_version_and_date)
+  endmacro()
+
+  bssn_add_hip_executable(rhscpu_test cuda/src/rhs_test.cpp)
+  bssn_add_hip_executable(derivs_test "${BSSN_HIPIFY_OUT}/cuda/src/derivs_test.hip.cpp")
+  bssn_add_hip_executable(rhsgpu_test
+      "${BSSN_HIPIFY_OUT}/cuda/src/rhs_test.hip.cpp"
+      "${BSSN_HIPIFY_OUT}/cuda/src/compact_bdy.hip.cpp"
+  )
+  bssn_add_hip_executable(bssnSolverCUDA
+      "${BSSN_HIPIFY_OUT}/cuda/src/gr_cuda.hip.cpp"
+      "${BSSN_HIPIFY_OUT}/cuda/src/bssnCtxGPU.hip.cpp"
+      cuda/src/meshReplay.cpp
+      "${BSSN_HIPIFY_OUT}/cuda/src/compact_bdy.hip.cpp"
+  )
+  bssn_add_hip_executable(bssnWSTestCUDA
+      "${BSSN_HIPIFY_OUT}/cuda/src/gr_scaling.hip.cpp"
+      "${BSSN_HIPIFY_OUT}/cuda/src/bssnCtxGPU.hip.cpp"
+      cuda/src/meshReplay.cpp
+      "${BSSN_HIPIFY_OUT}/cuda/src/compact_bdy.hip.cpp"
+  )
 endif()
 
 # # set(SOURCE_FILES src/gr_scaling.cpp include/gr.h ${BSSN_INC} ${BSSN_SRC} ${CUDA_GR_INCLUDE_H} ${CUDA_GR_SRC_CPP})

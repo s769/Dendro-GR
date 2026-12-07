@@ -1,0 +1,155 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index afc7f91..31fb5bb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -67,6 +67,7 @@ option(DENDRO_VTK_ZLIB_COMPRES "Compress VTK/VTU (requires Binary)" OFF)
+ option(ALLTOALL_SPARSE "Use isend/irecv for ghost exchange" OFF)
+ option(ENABLE_DENDRO_PROFILE_COUNTERS "Enable dendro internal profile counters" OFF)
+ option(WITH_CUDA "Build dendro with CUDA" OFF)
++option(WITH_HIP "Build dendro with HIP (hipify-on-the-fly)" OFF)
+ option(BUILD_WITH_PETSC "Build dendro with PETSc" OFF)
+ option(USE_FD_INTERP_FOR_UNZIP "Use FD style interpolation for unzip" OFF)
+ option(MPIX_CUDA_AWARE_SUPPORT "Allow MPI to be aware of CUDA support" OFF)
+@@ -155,6 +156,8 @@ set(ZLIB_SRC
+ 
+ if(WITH_CUDA)
+   list(APPEND DENDRO_SRC src/cudaUtils.cpp src/oda.cpp FEM/examples/src/heatMat.cpp)
++elseif(WITH_HIP)
++  list(APPEND DENDRO_SRC src/oda.cpp FEM/examples/src/heatMat.cpp)
+ endif()
+ 
+ # ==========================
+@@ -174,7 +177,7 @@ endmacro()
+ 
+ target_compile_features(dendro_config INTERFACE cxx_std_17)
+ target_compile_definitions(dendro_config INTERFACE -DMATVEC_PROFILE)
+-if(WITH_CUDA)
++if(WITH_CUDA OR WITH_HIP)
+   set(DENDRO_OCT2BLK_COARSEST_LEV 31)
+ else()
+   set(DENDRO_OCT2BLK_COARSEST_LEV ${OCT2BLK_COARSEST_LEV})
+@@ -220,13 +223,38 @@ else()
+   target_compile_definitions(dendro_config INTERFACE DENDRO_VTU_ASCII)
+ endif()
+ 
++if(WITH_HIP)
++  set(DENDRO_HIPIFY_OUT "${CMAKE_CURRENT_BINARY_DIR}/hipified_dendrolib")
++  set(DENDRO_INC_DIR "${DENDRO_HIPIFY_OUT}/include")
++  set(DENDRO_ODE_INC_DIR "${DENDRO_HIPIFY_OUT}/ODE/include")
++  file(MAKE_DIRECTORY "${DENDRO_INC_DIR}" "${DENDRO_ODE_INC_DIR}")
++  set(_DENDRO_HIP_HDR_NAMES block_gpu.h cudaUtils.h device.h dvec.h mesh_gpu.h)
++  file(GLOB _DENDRO_ALL_INC "${CMAKE_CURRENT_SOURCE_DIR}/include/*")
++  foreach(_f ${_DENDRO_ALL_INC})
++    get_filename_component(_bn "${_f}" NAME)
++    if(NOT _bn IN_LIST _DENDRO_HIP_HDR_NAMES AND NOT EXISTS "${DENDRO_INC_DIR}/${_bn}")
++      file(CREATE_LINK "${_f}" "${DENDRO_INC_DIR}/${_bn}" SYMBOLIC)
++    endif()
++  endforeach()
++  file(GLOB _DENDRO_ALL_ODE_INC "${CMAKE_CURRENT_SOURCE_DIR}/ODE/include/*")
++  foreach(_f ${_DENDRO_ALL_ODE_INC})
++    get_filename_component(_bn "${_f}" NAME)
++    if(NOT _bn STREQUAL "ctx.h" AND NOT EXISTS "${DENDRO_ODE_INC_DIR}/${_bn}")
++      file(CREATE_LINK "${_f}" "${DENDRO_ODE_INC_DIR}/${_bn}" SYMBOLIC)
++    endif()
++  endforeach()
++else()
++  set(DENDRO_INC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
++  set(DENDRO_ODE_INC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ODE/include")
++endif()
++
+ target_include_directories(dendro_config INTERFACE
+-    ${CMAKE_CURRENT_SOURCE_DIR}/include
++    ${DENDRO_INC_DIR}
+     ${CMAKE_CURRENT_SOURCE_DIR}/test/include
+     ${CMAKE_CURRENT_SOURCE_DIR}/examples/include
+     ${CMAKE_CURRENT_SOURCE_DIR}/FEM/include
+     ${CMAKE_CURRENT_SOURCE_DIR}/FEM/examples/include
+-    ${CMAKE_CURRENT_SOURCE_DIR}/ODE/include
++    ${DENDRO_ODE_INC_DIR}
+     ${CMAKE_CURRENT_SOURCE_DIR}/LinAlg/include
+     ${CMAKE_CURRENT_SOURCE_DIR}/IO/include
+     ${CMAKE_CURRENT_SOURCE_DIR}/IO/vtk/include
+@@ -297,6 +325,48 @@ if(WITH_CUDA)
+ 
+   set_target_properties(dendro5 PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+   target_link_libraries(dendro5 PUBLIC CUDA::cudart)
++elseif(WITH_HIP)
++  enable_language(HIP)
++  find_package(hip REQUIRED)
++
++  set(DENDRO_HIPIFY_OUT "${CMAKE_CURRENT_BINARY_DIR}/hipified_dendrolib")
++  set(DENDRO_CUDA_INPUTS
++      "${CMAKE_CURRENT_SOURCE_DIR}/include/block_gpu.h"
++      "${CMAKE_CURRENT_SOURCE_DIR}/include/cudaUtils.h"
++      "${CMAKE_CURRENT_SOURCE_DIR}/include/device.h"
++      "${CMAKE_CURRENT_SOURCE_DIR}/include/dvec.h"
++      "${CMAKE_CURRENT_SOURCE_DIR}/include/mesh_gpu.h"
++      "${CMAKE_CURRENT_SOURCE_DIR}/ODE/include/ctx.h"
++      "${CMAKE_CURRENT_SOURCE_DIR}/src/cudaUtils.cpp"
++      "${CMAKE_CURRENT_SOURCE_DIR}/GPU/include/bc_cu.cuh"
++      "${CMAKE_CURRENT_SOURCE_DIR}/GPU/include/derivs_cu.cuh"
++      "${CMAKE_CURRENT_SOURCE_DIR}/GPU/include/device_utils.cuh"
++      "${CMAKE_CURRENT_SOURCE_DIR}/GPU/include/mesh_gpu.cuh"
++      "${CMAKE_CURRENT_SOURCE_DIR}/GPU/include/refel_const.cuh"
++      "${CMAKE_CURRENT_SOURCE_DIR}/GPU/src/mesh_gpu.cu"
++      "${CMAKE_CURRENT_SOURCE_DIR}/GPU/src/refel_const.cu"
++  )
++  hipify_directory(
++      BASE_CUDA_DIR "${CMAKE_CURRENT_SOURCE_DIR}"
++      OUTPUT_HIP_DIR "${DENDRO_HIPIFY_OUT}"
++      GENERATED_HIP_SOURCES_VAR DENDRO_HIP_SOURCES
++      GENERATED_HIP_HEADERS_VAR DENDRO_HIP_HEADERS
++      INPUT_FILES_LIST ${DENDRO_CUDA_INPUTS}
++  )
++
++  add_custom_target(dendrolib_hipify_headers DEPENDS ${DENDRO_HIP_HEADERS})
++  add_dependencies(dendro5 dendrolib_hipify_headers)
++
++  target_include_directories(dendro_config INTERFACE
++      "${DENDRO_HIPIFY_OUT}/GPU/include"
++  )
++  target_compile_definitions(dendro_config INTERFACE WITH_CUDA WITH_HIP)
++  if(MPIX_CUDA_AWARE_SUPPORT)
++    target_compile_definitions(dendro_config INTERFACE MPIX_CUDA_AWARE_SUPPORT)
++  endif()
++
++  target_sources(dendro5 PRIVATE ${DENDRO_HIP_SOURCES})
++  target_link_libraries(dendro5 PUBLIC hip::host)
+ endif()
+ 
+ # ==========================
+diff --git a/GPU/src/mesh_gpu.cu b/GPU/src/mesh_gpu.cu
+index c7bbf09..2b546f2 100644
+--- a/GPU/src/mesh_gpu.cu
++++ b/GPU/src/mesh_gpu.cu
+@@ -400,10 +400,12 @@ MeshGPU* MeshGPU::alloc_mesh_on_device(const ot::Mesh* pMesh) {
+ 
+     const RefElement* refel = pMesh->getReferenceElement();
+     cudaMemcpyToSymbolAsync(refel_1d, (const DEVICE_REAL*)refel->getIMTChild0(),
+-                            sizeof(DEVICE_REAL) * (ep + 1) * (ep + 1), 0);
++                            sizeof(DEVICE_REAL) * (ep + 1) * (ep + 1), 0,
++                            cudaMemcpyHostToDevice, 0);
+     cudaMemcpyToSymbolAsync(refel_1d, (const DEVICE_REAL*)refel->getIMTChild1(),
+                             sizeof(DEVICE_REAL) * (ep + 1) * (ep + 1),
+-                            sizeof(DEVICE_REAL) * (ep + 1) * (ep + 1));
++                            sizeof(DEVICE_REAL) * (ep + 1) * (ep + 1),
++                            cudaMemcpyHostToDevice, 0);
+ 
+     GPUDevice::device_synchronize();
+ 
+diff --git a/include/device.h b/include/device.h
+index 980bb54..641a849 100644
+--- a/include/device.h
++++ b/include/device.h
+@@ -392,7 +392,10 @@ static inline int cuda_mpi_aware_init() {
+     int rank = 0, devCount = 0;
+ 
+     // We extract the local rank initialization using an environment variable
+-    if ((local_rank_str = getenv("OMPI_COMM_WORLD_LOCAL_RANK")) != NULL) {
++    if ((local_rank_str = getenv("OMPI_COMM_WORLD_LOCAL_RANK")) != NULL ||
++        (local_rank_str = getenv("SLURM_LOCALID")) != NULL ||
++        (local_rank_str = getenv("PMI_LOCAL_RANK")) != NULL ||
++        (local_rank_str = getenv("MPICH_LOCAL_RANK")) != NULL) {
+         rank = atoi(local_rank_str);
+     } else {
+         std::cout

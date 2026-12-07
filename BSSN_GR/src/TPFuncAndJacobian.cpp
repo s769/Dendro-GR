@@ -15,7 +15,7 @@
 /*#define FAC sin(al)*sin(be)*sin(al)*sin(be)*/
 /*#define FAC 1*/
 
-static inline CCTK_REAL min(CCTK_REAL const x, CCTK_REAL const y) {
+static inline CCTK_REAL tp_min(CCTK_REAL const x, CCTK_REAL const y) {
     return x < y ? x : y;
 }
 
@@ -701,7 +701,7 @@ PunctTaylorExpandAtArbitPosition(int ivar, int nvar, int n1, int n2, int n3,
     X    = asinh(sqrt(aux1 + aux2));
 
     /* Note: Range of R = asin(Q) is [0,pi] for Q in [0,1] */
-    R    = asin(min(1.0, sqrt(-aux1 + aux2)));
+    R    = asin(tp_min(1.0, sqrt(-aux1 + aux2)));
     if (x < 0) R = Pi - R;
 
     A  = clamp_pm_one(2 * tanh(0.5 * X) - 1);
@@ -748,7 +748,7 @@ PunctIntPolAtArbitPosition(int ivar, int nvar, int n1, int n2, int n3, derivs v,
     aux1 = 0.5 * (xs * xs + rs2 - 1);
     aux2 = sqrt(aux1 * aux1 + rs2);
     X    = asinh(sqrt(aux1 + aux2));
-    R    = asin(min(1.0, sqrt(-aux1 + aux2)));
+    R    = asin(tp_min(1.0, sqrt(-aux1 + aux2)));
     if (x < 0) R = Pi - R;
 
     A      = 2 * tanh(0.5 * X) - 1;
@@ -832,7 +832,7 @@ PunctIntPolAtArbitPositionFast(int ivar, int nvar, int n1, int n2, int n3,
     aux1 = 0.5 * (xs * xs + rs2 - 1);
     aux2 = sqrt(aux1 * aux1 + rs2);
     X    = asinh(sqrt(aux1 + aux2));
-    R    = asin(min(1.0, sqrt(-aux1 + aux2)));
+    R    = asin(tp_min(1.0, sqrt(-aux1 + aux2)));
     if (x < 0) R = Pi - R;
 
     A = 2 * tanh(0.5 * X) - 1;

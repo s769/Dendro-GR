@@ -57,7 +57,8 @@ inline void dump_unzip(const ot::Mesh* mesh, const double* unz, unsigned int nv,
     fwrite(&nvv, sizeof nvv, 1, f);
     fwrite(&nb, sizeof nb, 1, f);
     for (const auto& b : bl) {
-        unsigned long r[5] = {b.getOffset(), b.getAllocationSzX(),
+        unsigned long r[5] = {static_cast<unsigned long>(b.getOffset()),
+                              b.getAllocationSzX(),
                               b.getAllocationSzY(), b.getAllocationSzZ(),
                               b.getBlkNodeFlag()};
         fwrite(r, sizeof r, 1, f);

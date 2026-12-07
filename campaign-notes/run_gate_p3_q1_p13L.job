@@ -1,0 +1,43 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dendro_p3_q1c13
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/gate_p/p3_q1_p13L-%j.out
+#SBATCH -t 2:00:00
+#SBATCH -p batch
+#SBATCH -N 1
+
+set -euo pipefail
+
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+export MPICH_GPU_SUPPORT_ENABLED=1
+export OMP_NUM_THREADS=7
+export DENDRO_GW_SHELL_ONLY=1
+export DENDRO_BH_TRACK_FREQ=1
+export DENDRO_TIME_REMESH=1
+ulimit -c 0 2>/dev/null || true
+
+WDIR="${DENDRO_RUNS}/gate_p/p3_q1_p13L_T260_job${SLURM_JOB_ID}"
+mkdir -p "$WDIR/dat" "$WDIR/vtu" "$WDIR/cp" "$WDIR/bah"
+
+# Extract exact shipped parameter file from campaign-notes/data/q1_p13L_T260.tar.xz
+tar -xOf "$DENDRO_ROOT/campaign-notes/data/q1_p13L_T260.tar.xz" p13L_T260/local.par.toml > "${WDIR}/local.par.toml"
+
+# Reuse TPID spectral solution solved from the identical local.par.toml
+TP_BIN="${DENDRO_RUNS}/gate_p/job_6105168/tpid_ref/tp_q001_tpid_sol.bin"
+if [[ -f "$TP_BIN" ]]; then
+  ln -sf "$TP_BIN" "${WDIR}/tp_q001_tpid_sol.bin"
+fi
+
+echo "=== Gate P.3: q=1 cap-13 T=260 (Native HIP + GPU-aware Cray MPICH, 8 GCDs) ==="
+echo "Host: $(hostname)  Date: $(date)"
+echo "WDIR=$WDIR"
+echo "Binary: $DENDRO_BUILD/BSSN_GR/bssnSolverCUDA"
+
+cd "$WDIR"
+t0=$(date +%s.%N)
+srun -n 8 -c 7 --gpus-per-task=1 --gpu-bind=closest \
+  "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1
+rc=$?
+t1=$(date +%s.%N)
+wall=$(python3 -c "print(f'{${t1}-${t0}:.2f}')")
+echo "=== Gate P.3 complete: rc=${rc} wall=${wall}s ($(date)) ==="

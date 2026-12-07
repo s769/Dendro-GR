@@ -1,0 +1,116 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dendro_hip_p4
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/gate_p/hip_bench-%j.out
+#SBATCH -t 0:45:00
+#SBATCH -p batch
+#SBATCH -q debug
+#SBATCH -N 1
+
+set -uo pipefail
+
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+export MPICH_GPU_SUPPORT_ENABLED=1
+ulimit -c 0 2>/dev/null || true
+
+RUNROOT="${DENDRO_RUNS}/gate_p/hip_bench_${SLURM_JOB_ID}"
+mkdir -p "$RUNROOT"
+TP_SRC="${DENDRO_RUNS}/gate_p/job_6105168/tpid_ref"
+
+echo "=== Gate P Native HIP + GPU-Aware Cray MPICH Verification & Timings (job ${SLURM_JOB_ID}) ==="
+echo "Host: $(hostname)  Date: $(date)"
+echo "DENDRO_BUILD=$DENDRO_BUILD  MPICH_GPU_SUPPORT_ENABLED=$MPICH_GPU_SUPPORT_ENABLED"
+
+# ------------------------------------------------------------------
+# 1. Gate P.2: rhsgpu_test (accuracy + 2048x20 microbenchmark)
+# ------------------------------------------------------------------
+echo ""
+echo "================ [1/2] HIP rhsgpu_test (Gate P.2 + microbench) ================"
+echo "--- HIP rhsgpu_test 64 2 0 (stock + PT + PT_ASYNC + PT_DB) ---"
+OMP_NUM_THREADS=7 DENDRO_TIME_PT=1 DENDRO_TIME_PT_ASYNC=1 DENDRO_TIME_PT_DB=1 \
+  srun -n 1 -c 7 --gpus-per-task=1 --gpu-bind=closest "$DENDRO_BUILD/BSSN_GR/rhsgpu_test" 64 2 0
+echo "exit=$?"
+
+echo "--- HIP rhsgpu_test 64 2 1 (boundary bflag=1) ---"
+OMP_NUM_THREADS=7 srun -n 1 -c 7 --gpus-per-task=1 --gpu-bind=closest "$DENDRO_BUILD/BSSN_GR/rhsgpu_test" 64 2 1
+echo "exit=$?"
+
+echo "--- HIP rhsgpu_test 2048 20 0 (A100/GB200 microbench) ---"
+OMP_NUM_THREADS=7 DENDRO_TIME_PT=1 DENDRO_TIME_PT_ASYNC=1 \
+  srun -n 1 -c 7 --gpus-per-task=1 --gpu-bind=closest "$DENDRO_BUILD/BSSN_GR/rhsgpu_test" 2048 20 0 | grep -E "Device|gpu_time|cpu_time|^[0-9]"
+echo "exit=$?"
+
+# ------------------------------------------------------------------
+# 2. Gate P.4: Pure-stepping timings + GPU-aware MPI + VRAM (caps 13/14/15)
+# ------------------------------------------------------------------
+echo ""
+echo "================ [2/2] HIP PURE-STEPPING TIMINGS & VRAM (Gate P.4) ================"
+
+make_par() {
+  local cap="$1"
+  local tend="$2"
+  local dst="$3"
+  sed -E \
+    -e "s/^BSSN_MAXDEPTH\s*=.*/BSSN_MAXDEPTH = ${cap}/" \
+    -e "s/^BSSN_BH1_MAX_LEV\s*=.*/BSSN_BH1_MAX_LEV = ${cap}/" \
+    -e "s/^BSSN_BH2_MAX_LEV\s*=.*/BSSN_BH2_MAX_LEV = ${cap}/" \
+    -e "s/^BSSN_RK_TIME_END\s*=.*/BSSN_RK_TIME_END = ${tend}/" \
+    -e "s/^BSSN_GW_EXTRACT_FREQ\s*=.*/BSSN_GW_EXTRACT_FREQ = 0/" \
+    -e "s/^BSSN_IO_OUTPUT_FREQ\s*=.*/BSSN_IO_OUTPUT_FREQ = 0/" \
+    -e "s/^BSSN_CHECKPT_FREQ\s*=.*/BSSN_CHECKPT_FREQ = 0/" \
+    -e "s/^BSSN_REMESH_TEST_FREQ\s*=.*/BSSN_REMESH_TEST_FREQ = 0/" \
+    "${TP_SRC}/local.par.toml" > "$dst"
+}
+
+run_case() {
+  local tag="$1"
+  local cap="$2"
+  local tend="$3"
+  local np="$4"
+  local extra_env="${5:-}"
+  local wdir="${RUNROOT}/${tag}"
+  mkdir -p "$wdir/dat" "$wdir/vtu" "$wdir/cp" "$wdir/bah"
+  ln -sf "${TP_SRC}/tp_q001_tpid_sol.bin" "${wdir}/tp_q001_tpid_sol.bin"
+  make_par "$cap" "$tend" "${wdir}/local.par.toml"
+
+  echo ""
+  echo "--- HIP CASE ${tag}: cap=${cap} tend=${tend} np=${np} env=${extra_env:-default} ---"
+  (
+    cd "$wdir"
+    if [[ -n "$extra_env" ]]; then
+      env $extra_env DENDRO_TIME_STEPS=1 OMP_NUM_THREADS=7 MPICH_GPU_SUPPORT_ENABLED=1 \
+        srun -n "$np" -c 7 --gpus-per-task=1 --gpu-bind=closest \
+        "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "${wdir}/stdout.log" 2>&1
+      rc=$?
+    else
+      DENDRO_TIME_STEPS=1 OMP_NUM_THREADS=7 MPICH_GPU_SUPPORT_ENABLED=1 \
+        srun -n "$np" -c 7 --gpus-per-task=1 --gpu-bind=closest \
+        "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "${wdir}/stdout.log" 2>&1
+      rc=$?
+    fi
+    echo "rc=${rc}"
+    grep -E "new mesh|lmin:|dt:|\[rhs-stage\] call=40|\[rhs-mean-ss\] ncalls=36|\[step-time\] step=9|ETS time|ERROR|FATAL|Bus error" "${wdir}/stdout.log" | tail -n 12
+  )
+}
+
+# Cap 13 (~10 steps)
+run_case "hip_c13_np1_stock"   13 0.16  1 ""
+run_case "hip_c13_np1_pt"      13 0.16  1 "DENDRO_RHS_PT=1"
+run_case "hip_c13_np2_stock"   13 0.16  2 ""
+run_case "hip_c13_np4_stock"   13 0.16  4 ""
+run_case "hip_c13_np8_stock"   13 0.16  8 ""
+
+# Cap 14 (~10 steps)
+run_case "hip_c14_np1_stock"   14 0.08  1 ""
+run_case "hip_c14_np2_stock"   14 0.08  2 ""
+run_case "hip_c14_np4_stock"   14 0.08  4 ""
+run_case "hip_c14_np8_stock"   14 0.08  8 ""
+
+# Cap 15 (~10 steps)
+run_case "hip_c15_np1_stock"   15 0.04  1 ""
+run_case "hip_c15_np2_stock"   15 0.04  2 ""
+run_case "hip_c15_np4_stock"   15 0.04  4 ""
+run_case "hip_c15_np8_stock"   15 0.04  8 ""
+
+echo ""
+echo "=== Gate P HIP bench complete: $(date) ==="

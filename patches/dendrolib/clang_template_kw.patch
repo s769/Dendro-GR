@@ -1,0 +1,13 @@
+diff --git a/include/device.h b/include/device.h
+index 1111111..2222222 100644
+--- a/include/device.h
++++ b/include/device.h
+@@ -49,7 +49,7 @@ class Device {
+     }
+ 
+     static inline void check_last_error() {
+-        return LDevice::template check_last_error();
++        return LDevice::check_last_error();
+     }
+ 
+     /**@brief: allocates memory on the device*/

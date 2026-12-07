@@ -1533,7 +1533,11 @@ int BSSNCtxGPU::rhs(DVec* in, DVec* out, unsigned int sz, DendroScalar time) {
 
     const size_t unzip_sz     = m_uiMesh->getDegOfFreedomUnZip();
 
+    static const bool tm_steps = std::getenv("DENDRO_TIME_STEPS") != nullptr;
+    double tm0 = 0.0, tm1 = 0.0, tm2 = 0.0, tm3 = 0.0, tm4 = 0.0;
+    if (tm_steps) { GPUDevice::device_synchronize(); tm0 = MPI_Wtime(); }
     this->unzip(*in, m_dptr_uz_i, BSSN_ASYNC_COMM_K);
+    if (tm_steps) { GPUDevice::device_synchronize(); tm1 = MPI_Wtime(); }
 
     unsigned int nblocks = m_uiMesh->getLocalBlockList().size();
 
@@ -1693,6 +1697,7 @@ int BSSNCtxGPU::rhs(DVec* in, DVec* out, unsigned int sz, DendroScalar time) {
     m_uiCtxpt[ts::CTXPROFILE::RHS].stop();
 #endif
 
+    if (tm_steps) { GPUDevice::device_synchronize(); tm2 = MPI_Wtime(); }
     GPUDevice::check_last_error();
 
 #ifdef BSSN_ENABLE_SSL_HD
@@ -1816,7 +1821,39 @@ int BSSNCtxGPU::rhs(DVec* in, DVec* out, unsigned int sz, DendroScalar time) {
                              (unsigned)m_uiTinfo._m_uiStep + 5000 + 100 * (dsk - 1), dsd);
         }
     }
+    if (tm_steps) { GPUDevice::device_synchronize(); tm3 = MPI_Wtime(); }
     this->zip(m_dptr_uz_o, *out);
+    if (tm_steps) {
+        GPUDevice::device_synchronize();
+        tm4 = MPI_Wtime();
+        static long rhs_calls = 0;
+        static double sum_uz = 0, sum_rhs = 0, sum_cahd = 0, sum_zip = 0;
+        rhs_calls++;
+        // Skip first 4 calls (step 0 warmup) in steady-state accumulators
+        if (rhs_calls > 4) {
+            sum_uz   += (tm1 - tm0);
+            sum_rhs  += (tm2 - tm1);
+            sum_cahd += (tm3 - tm2);
+            sum_zip  += (tm4 - tm3);
+        }
+        if ((rhs_calls % 4) == 0 && !m_uiMesh->getMPIRankGlobal()) {
+            size_t mfree = 0, mtotal = 0;
+            cudaMemGetInfo(&mfree, &mtotal);
+            double used_gib = (double)(mtotal - mfree) / (1024.0 * 1024.0 * 1024.0);
+            double tot_gib  = (double)mtotal / (1024.0 * 1024.0 * 1024.0);
+            printf("[rhs-stage] call=%ld (step=%u) last: uz=%.4fs rhs=%.4fs cahd=%.4fs zip=%.4fs tot=%.4fs | vram=%.2f/%.2f GiB\n",
+                   rhs_calls, (unsigned)m_uiTinfo._m_uiStep,
+                   tm1 - tm0, tm2 - tm1, tm3 - tm2, tm4 - tm3, tm4 - tm0,
+                   used_gib, tot_gib);
+            if (rhs_calls > 4) {
+                double nc = (double)(rhs_calls - 4);
+                printf("[rhs-mean-ss] ncalls=%ld mean/RHS: uz=%.4fs rhs=%.4fs cahd=%.4fs zip=%.4fs tot=%.4fs\n",
+                       rhs_calls - 4, sum_uz / nc, sum_rhs / nc, sum_cahd / nc, sum_zip / nc,
+                       (sum_uz + sum_rhs + sum_cahd + sum_zip) / nc);
+            }
+            fflush(stdout);
+        }
+    }
 
     return 0;
 }

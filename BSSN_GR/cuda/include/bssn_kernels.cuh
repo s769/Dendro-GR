@@ -334,22 +334,31 @@ GLOBAL_FUNC __launch_bounds__(1024) void cuda_bssn_enforce_evar_cons(
     }
 
     // Order-fixed block reduction of pre-enforcement min det(gt).
+    // Width-agnostic across warp/wavefront sizes (32 or 64).
     // Each CTA writes one value to block_mins[blockIdx.x]; the host then
     // folds block_mins[0..gridDim.x) in ascending block index
     // (see BSSNCtxGPU::post_timestep). No atomics — bit-reproducible.
-    __shared__ double smin[32];  // one per warp (max 1024/32)
-    const unsigned int lane   = threadIdx.x & 31;
-    const unsigned int warp   = threadIdx.x >> 5;
-    const unsigned int nwarps = (blockDim.x + 31) >> 5;
-    for (int offset = 16; offset > 0; offset >>= 1)
+    __shared__ double smin[32];  // one per warp (max 1024/32; 16 for wave64)
+    const unsigned int ws     = static_cast<unsigned int>(warpSize);
+    const unsigned int lane   = threadIdx.x % ws;
+    const unsigned int warp   = threadIdx.x / ws;
+    const unsigned int nwarps = (blockDim.x + ws - 1) / ws;
+#if defined(__HIP_PLATFORM_AMD__)
+    constexpr unsigned long long full_mask = ~0ULL;
+#elif defined(__SCALE__)
+    constexpr cudaLaneMask_t full_mask = ~static_cast<cudaLaneMask_t>(0);
+#else
+    constexpr unsigned int full_mask = 0xffffffffu;
+#endif
+    for (unsigned int offset = ws >> 1; offset > 0; offset >>= 1)
         t_min_det =
-            fmin(t_min_det, __shfl_down_sync(0xffffffff, t_min_det, offset));
+            fmin(t_min_det, __shfl_down_sync(full_mask, t_min_det, offset));
     if (lane == 0) smin[warp] = t_min_det;
     __syncthreads();
     if (warp == 0) {
         double v = (lane < nwarps) ? smin[lane] : DBL_MAX;
-        for (int offset = 16; offset > 0; offset >>= 1)
-            v = fmin(v, __shfl_down_sync(0xffffffff, v, offset));
+        for (unsigned int offset = ws >> 1; offset > 0; offset >>= 1)
+            v = fmin(v, __shfl_down_sync(full_mask, v, offset));
         if (lane == 0 && block_mins) block_mins[blockIdx.x] = v;
     }
 }

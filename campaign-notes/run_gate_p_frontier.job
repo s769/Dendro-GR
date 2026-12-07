@@ -1,0 +1,212 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dendro_gate_p
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/gate_p/gate_p-%j.out
+#SBATCH -t 1:00:00
+#SBATCH -p batch
+#SBATCH -q debug
+#SBATCH -N 1
+
+set -uo pipefail
+
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier.sh
+export MPICH_GPU_SUPPORT_ENABLED=0
+ulimit -c 0 2>/dev/null || true
+
+RUNROOT="${DENDRO_RUNS}/gate_p/job_${SLURM_JOB_ID}"
+mkdir -p "$RUNROOT"
+echo "=== Gate P Frontier verification (job ${SLURM_JOB_ID}) ==="
+echo "Host: $(hostname)  Date: $(date)"
+echo "RUNROOT=$RUNROOT"
+echo "GPU info:"
+rocm-smi --showproductname --showmeminfo vram 2>&1 || true
+
+# ------------------------------------------------------------------
+# 1. CPU Oracles (Gate P.1)
+# ------------------------------------------------------------------
+echo ""
+echo "================ [1/5] CPU ORACLES (Gate P.1) ================"
+echo "--- bssnTaylorRef ---"
+OMP_NUM_THREADS=16 srun -n 1 -c 16 --gpus-per-task=0 "$DENDRO_BUILD/BSSN_GR/bssnTaylorRef"
+echo "exit=$?"
+
+echo "--- bssnTaylorEnforce ---"
+OMP_NUM_THREADS=16 srun -n 1 -c 16 --gpus-per-task=0 "$DENDRO_BUILD/BSSN_GR/bssnTaylorEnforce"
+echo "exit=$?"
+
+echo "--- bssnTaylorStep ---"
+OMP_NUM_THREADS=16 srun -n 1 -c 16 --gpus-per-task=0 "$DENDRO_BUILD/BSSN_GR/bssnTaylorStep" 3 0.05 0.05 0.005
+echo "exit=$?"
+
+echo "--- bssnTaylorPsi4 ---"
+OMP_NUM_THREADS=16 srun -n 1 -c 16 --gpus-per-task=0 "$DENDRO_BUILD/BSSN_GR/bssnTaylorPsi4"
+echo "exit=$?"
+
+# Extract shipped q1_p13L_T260 local.par.toml and solve TwoPunctures once
+TPDIR="${RUNROOT}/tpid_ref"
+mkdir -p "$TPDIR"
+tar -xOf "$DENDRO_ROOT/campaign-notes/data/q1_p13L_T260.tar.xz" p13L_T260/local.par.toml > "${TPDIR}/local.par.toml"
+
+echo "--- tpid (generate tp_q001_tpid_sol.bin) ---"
+(
+  cd "$TPDIR"
+  OMP_NUM_THREADS=32 srun -n 1 -c 32 --gpus-per-task=0 "$DENDRO_BUILD/BSSN_GR/tpid" local.par.toml 32
+)
+echo "exit=$?"
+ls -lh "$TPDIR"/tp_q001_tpid_sol.bin || true
+
+echo "--- tpTangent ---"
+for p in mp Py Sz b; do
+  echo ">>> tpTangent $p"
+  (
+    cd "$TPDIR"
+    OMP_NUM_THREADS=16 srun -n 1 -c 16 --gpus-per-task=0 "$DENDRO_BUILD/BSSN_GR/tpTangent" local.par.toml "$p" 1e-3
+  )
+done
+
+echo "--- tpPointTest ---"
+for p in mp Py Sz; do
+  echo ">>> tpPointTest $p"
+  (
+    cd "$TPDIR"
+    OMP_NUM_THREADS=16 srun -n 1 -c 16 --gpus-per-task=0 "$DENDRO_BUILD/BSSN_GR/tpPointTest" local.par.toml "$p" 1e-3 200
+  )
+done
+
+# ------------------------------------------------------------------
+# 2. Warp-reduction check (Section 2.1)
+# ------------------------------------------------------------------
+echo ""
+echo "================ [2/5] WARP REDUCTION VS CPU ================"
+srun -n 1 -c 7 --gpus-per-task=1 --gpu-bind=closest "$DENDRO_BUILD/tests/test_warp_reduce"
+echo "exit=$?"
+
+# ------------------------------------------------------------------
+# 3. GPU RHS vs CPU RHS (Gate P.2)
+# ------------------------------------------------------------------
+echo ""
+echo "================ [3/5] GPU RHS VS CPU RHS (Gate P.2) ================"
+echo "--- rhsgpu_test 64 2 0 (stock + PT + PT_ASYNC + PT_DB) ---"
+OMP_NUM_THREADS=7 DENDRO_TIME_PT=1 DENDRO_TIME_PT_ASYNC=1 DENDRO_TIME_PT_DB=1 \
+  srun -n 1 -c 7 --gpus-per-task=1 --gpu-bind=closest "$DENDRO_BUILD/BSSN_GR/rhsgpu_test" 64 2 0
+echo "exit=$?"
+
+echo "--- rhsgpu_test 64 2 1 (boundary bflag=1) ---"
+OMP_NUM_THREADS=7 srun -n 1 -c 7 --gpus-per-task=1 --gpu-bind=closest "$DENDRO_BUILD/BSSN_GR/rhsgpu_test" 64 2 1
+echo "exit=$?"
+
+# ------------------------------------------------------------------
+# 4. SCALE + Cray MPICH GPU-aware ping-pong (Section 2.3)
+# ------------------------------------------------------------------
+echo ""
+echo "================ [4/5] SCALE + CRAY MPICH GTL PING-PONG ================"
+MPICH_GPU_SUPPORT_ENABLED=1 timeout 60 \
+  srun -n 2 -c 7 --gpus-per-task=1 --gpu-bind=closest --kill-on-bad-exit=1 \
+  "$DENDRO_BUILD/tests/test_scale_mpi_gpu_gtl" 2>&1 || echo "GTL ping-pong exited with status $?"
+
+# ------------------------------------------------------------------
+# 5. Short-step timings & VRAM footprint at caps 13/14/15, 1/2/4/8 GPUs (Gate P.4)
+# ------------------------------------------------------------------
+echo ""
+echo "================ [5/5] SHORT-STEP TIMINGS & MEMORY (Gate P.4) ================"
+
+make_par() {
+  local cap="$1"
+  local tend="$2"
+  local dst="$3"
+  sed -E \
+    -e "s/^BSSN_MAXDEPTH\s*=.*/BSSN_MAXDEPTH = ${cap}/" \
+    -e "s/^BSSN_BH1_MAX_LEV\s*=.*/BSSN_BH1_MAX_LEV = ${cap}/" \
+    -e "s/^BSSN_BH2_MAX_LEV\s*=.*/BSSN_BH2_MAX_LEV = ${cap}/" \
+    -e "s/^BSSN_RK_TIME_END\s*=.*/BSSN_RK_TIME_END = ${tend}/" \
+    -e "s/^DENDRO_LOG_CONSOLE_LEVEL\s*=.*/DENDRO_LOG_CONSOLE_LEVEL = 2/" \
+    "${TPDIR}/local.par.toml" > "$dst"
+}
+
+run_timing() {
+  local tag="$1"
+  local cap="$2"
+  local tend="$3"
+  local np="$4"
+  local extra_env="${5:-}"
+  local wdir="${RUNROOT}/timing_${tag}"
+  mkdir -p "$wdir/dat" "$wdir/vtu" "$wdir/cp" "$wdir/bah"
+  ln -sf "${TPDIR}/tp_q001_tpid_sol.bin" "${wdir}/tp_q001_tpid_sol.bin"
+  make_par "$cap" "$tend" "${wdir}/local.par.toml"
+
+  echo ""
+  echo "--- TIMING ${tag}: cap=${cap} tend=${tend} np=${np} env=${extra_env:-default} ---"
+  (
+    cd "$wdir"
+    # Sample VRAM peak in background for single-GPU runs
+    local mon_pid=""
+    if [[ "$np" -eq 1 ]]; then
+      (
+        peak=0
+        while true; do
+          u=$(rocm-smi --showmeminfo vram 2>/dev/null | awk '/GPU\[0\].*VRAM Total Used Memory/{print $NF}' | head -n 1)
+          if [[ -n "$u" && "$u" =~ ^[0-9]+$ && "$u" -gt "$peak" ]]; then peak="$u"; fi
+          echo "$peak" > "${wdir}/vram_peak.txt"
+          sleep 1
+        done
+      ) &
+      mon_pid=$!
+    fi
+
+    t0=$(date +%s.%N)
+    if [[ -n "$extra_env" ]]; then
+      env $extra_env OMP_NUM_THREADS=7 MPICH_GPU_SUPPORT_ENABLED=0 \
+        srun -n "$np" -c 7 --gpus-per-task=1 --gpu-bind=closest \
+        "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "${wdir}/stdout.log" 2>&1
+      rc=$?
+    else
+      OMP_NUM_THREADS=7 MPICH_GPU_SUPPORT_ENABLED=0 \
+        srun -n "$np" -c 7 --gpus-per-task=1 --gpu-bind=closest \
+        "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "${wdir}/stdout.log" 2>&1
+      rc=$?
+    fi
+    t1=$(date +%s.%N)
+
+    if [[ -n "$mon_pid" ]]; then
+      kill "$mon_pid" 2>/dev/null || true
+      wait "$mon_pid" 2>/dev/null || true
+    fi
+
+    wall=$(python3 -c "print(f'{${t1}-${t0}:.3f}')")
+    vpeak="N/A"
+    if [[ -f "${wdir}/vram_peak.txt" ]]; then
+      vpeak=$(python3 -c "print(f'{int(open(\"${wdir}/vram_peak.txt\").read().strip() or 0)/1073741824:.2f} GiB')")
+    fi
+    echo "RESULT ${tag}: rc=${rc} wall=${wall}s peak_vram=${vpeak}"
+    grep -E "Active|numBlocks|mesh_sz|ETS|step|RHS|current time|Time stepper|out of memory|cudaError|ERROR" "${wdir}/stdout.log" | tail -n 25 || true
+    if [[ -f "${wdir}/logfile" ]]; then
+      echo "[logfile tail]"
+      tail -n 10 "${wdir}/logfile"
+    fi
+  )
+}
+
+# Compare stock vs PT vs PT_ASYNC on cap 13, 1 GPU (~15 steps: T=0.06)
+run_timing "c13_np1_stock"    13 0.06 1 ""
+run_timing "c13_np1_pt"       13 0.06 1 "DENDRO_RHS_PT=1"
+run_timing "c13_np1_ptasync"  13 0.06 1 "DENDRO_RHS_PT_ASYNC=1"
+
+# Multi-GPU scaling on 1 node for cap 13 (stock)
+run_timing "c13_np2_stock"    13 0.06 2 ""
+run_timing "c13_np4_stock"    13 0.06 4 ""
+run_timing "c13_np8_stock"    13 0.06 8 ""
+
+# Cap 14 (~15 steps: T=0.03)
+run_timing "c14_np1_stock"    14 0.03 1 ""
+run_timing "c14_np2_stock"    14 0.03 2 ""
+run_timing "c14_np4_stock"    14 0.03 4 ""
+run_timing "c14_np8_stock"    14 0.03 8 ""
+
+# Cap 15 (~15 steps: T=0.015)
+run_timing "c15_np1_stock"    15 0.015 1 ""
+run_timing "c15_np2_stock"    15 0.015 2 ""
+run_timing "c15_np4_stock"    15 0.015 4 ""
+run_timing "c15_np8_stock"    15 0.015 8 ""
+
+echo ""
+echo "=== Gate P job complete: $(date) ==="

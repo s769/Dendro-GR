@@ -1,0 +1,89 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dendro_p4_tm
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/gate_p/timings-%j.out
+#SBATCH -t 0:45:00
+#SBATCH -p batch
+#SBATCH -q debug
+#SBATCH -N 1
+
+set -uo pipefail
+
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier.sh
+export MPICH_GPU_SUPPORT_ENABLED=0
+ulimit -c 0 2>/dev/null || true
+
+RUNROOT="${DENDRO_RUNS}/gate_p/timings_${SLURM_JOB_ID}"
+mkdir -p "$RUNROOT"
+
+TP_SRC="${DENDRO_RUNS}/gate_p/job_6105168/tpid_ref"
+echo "=== Gate P.4 Pure-Stepping Timings & VRAM (job ${SLURM_JOB_ID}) ==="
+echo "Host: $(hostname)  Date: $(date)"
+echo "RUNROOT=$RUNROOT"
+
+make_par() {
+  local cap="$1"
+  local tend="$2"
+  local commk="$3"
+  local dst="$4"
+  sed -E \
+    -e "s/^BSSN_MAXDEPTH\s*=.*/BSSN_MAXDEPTH = ${cap}/" \
+    -e "s/^BSSN_BH1_MAX_LEV\s*=.*/BSSN_BH1_MAX_LEV = ${cap}/" \
+    -e "s/^BSSN_BH2_MAX_LEV\s*=.*/BSSN_BH2_MAX_LEV = ${cap}/" \
+    -e "s/^BSSN_RK_TIME_END\s*=.*/BSSN_RK_TIME_END = ${tend}/" \
+    -e "s/^BSSN_GW_EXTRACT_FREQ\s*=.*/BSSN_GW_EXTRACT_FREQ = 0/" \
+    -e "s/^BSSN_IO_OUTPUT_FREQ\s*=.*/BSSN_IO_OUTPUT_FREQ = 0/" \
+    -e "s/^BSSN_CHECKPT_FREQ\s*=.*/BSSN_CHECKPT_FREQ = 0/" \
+    -e "s/^BSSN_REMESH_TEST_FREQ\s*=.*/BSSN_REMESH_TEST_FREQ = 0/" \
+    -e "s/^BSSN_ASYNC_COMM_K\s*=.*/BSSN_ASYNC_COMM_K = ${commk}/" \
+    "${TP_SRC}/local.par.toml" > "$dst"
+}
+
+run_case() {
+  local tag="$1"
+  local cap="$2"
+  local tend="$3"
+  local np="$4"
+  local omp="$5"
+  local commk="$6"
+  local wdir="${RUNROOT}/${tag}"
+  mkdir -p "$wdir/dat" "$wdir/vtu" "$wdir/cp" "$wdir/bah"
+  ln -sf "${TP_SRC}/tp_q001_tpid_sol.bin" "${wdir}/tp_q001_tpid_sol.bin"
+  make_par "$cap" "$tend" "$commk" "${wdir}/local.par.toml"
+
+  echo ""
+  echo "--- CASE ${tag}: cap=${cap} tend=${tend} np=${np} omp=${omp} commK=${commk} ---"
+  (
+    cd "$wdir"
+    DENDRO_TIME_STEPS=1 OMP_NUM_THREADS="$omp" MPICH_GPU_SUPPORT_ENABLED=0 \
+      srun -n "$np" -c 7 --gpus-per-task=1 --gpu-bind=closest \
+      "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "${wdir}/stdout.log" 2>&1
+    rc=$?
+    echo "rc=${rc}"
+    grep -E "new mesh|lmin:|dt:|\[rhs-stage\]|\[rhs-mean-ss\]|\[step-time\]|ETS time" "${wdir}/stdout.log" | tail -n 12
+  )
+}
+
+# Cap 13 (~10 steps: dt=0.016276, tend=0.16)
+run_case "c13_np1_omp1_k1"   13 0.16  1 1 1
+run_case "c13_np2_omp1_k1"   13 0.16  2 1 1
+run_case "c13_np4_omp1_k1"   13 0.16  4 1 1
+run_case "c13_np8_omp1_k1"   13 0.16  8 1 1
+run_case "c13_np4_omp1_k24"  13 0.16  4 1 24
+
+# Cap 14 (~10 steps: dt=0.008138, tend=0.08)
+run_case "c14_np1_omp1_k1"   14 0.08  1 1 1
+run_case "c14_np2_omp1_k1"   14 0.08  2 1 1
+run_case "c14_np4_omp1_k1"   14 0.08  4 1 1
+run_case "c14_np8_omp1_k1"   14 0.08  8 1 1
+run_case "c14_np4_omp1_k24"  14 0.08  4 1 24
+
+# Cap 15 (~10 steps: dt=0.004069, tend=0.04)
+run_case "c15_np1_omp1_k1"   15 0.04  1 1 1
+run_case "c15_np2_omp1_k1"   15 0.04  2 1 1
+run_case "c15_np4_omp1_k1"   15 0.04  4 1 1
+run_case "c15_np8_omp1_k1"   15 0.04  8 1 1
+run_case "c15_np8_omp1_k24"  15 0.04  8 1 24
+
+echo ""
+echo "=== Gate P.4 Timings complete: $(date) ==="

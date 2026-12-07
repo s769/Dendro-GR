@@ -22,6 +22,7 @@ DEVICE_FUNC __forceinline__ void __ld_blk_var1_async_issue__(
     const DEVICE_INT inc = GPUDevice::block_dim_x() * GPUDevice::block_dim_y() *
                            GPUDevice::block_dim_z();
     for (DEVICE_INT k = tid; k < n; k += inc) {
+#if defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
         unsigned long long smem_addr, gmem_addr;
         asm volatile("cvta.to.shared.u64 %0, %1;"
                      : "=l"(smem_addr)
@@ -32,12 +33,19 @@ DEVICE_FUNC __forceinline__ void __ld_blk_var1_async_issue__(
         asm volatile("cp.async.ca.shared.global [%0], [%1], 8;"
                      :
                      : "l"(smem_addr), "l"(gmem_addr));
+#else
+        s_u[k] = var[k];
+#endif
     }
+#if defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
     asm volatile("cp.async.commit_group;");
+#endif
 }
 
 DEVICE_FUNC __forceinline__ void __ld_blk_var1_async_wait__() {
+#if defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
     asm volatile("cp.async.wait_group 0;");
+#endif
     GPUDevice::sync_threads();
 }
 

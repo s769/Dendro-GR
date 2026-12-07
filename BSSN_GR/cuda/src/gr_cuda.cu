@@ -538,7 +538,26 @@ int main(int argc, char** argv) {
                     bssnCtx->dump_unzip_debug(step, dsdir);
                 }
             }
+            static const bool tm_steps = std::getenv("DENDRO_TIME_STEPS") != nullptr;
+            static long tm_nsteps = 0;
+            static double tm_ss_sum = 0.0;
+            double ts_t0 = tm_steps ? MPI_Wtime() : 0.0;
             ets->evolve();
+            if (tm_steps) {
+                cudaDeviceSynchronize();
+                double ts_dt = MPI_Wtime() - ts_t0;
+                double ts_dt_g = ts_dt;
+                par::Mpi_Allreduce(&ts_dt, &ts_dt_g, 1, MPI_MAX, ets->get_global_comm());
+                tm_nsteps++;
+                if (tm_nsteps > 1) tm_ss_sum += ts_dt_g;
+                if (!ets->get_global_rank()) {
+                    printf("[step-time] step=%u evolve_max=%.4fs", (unsigned)step, ts_dt_g);
+                    if (tm_nsteps > 1)
+                        printf(" (ss_mean=%.4fs over %ld steps)", tm_ss_sum / (double)(tm_nsteps - 1), tm_nsteps - 1);
+                    printf("\n");
+                    fflush(stdout);
+                }
+            }
 
 #ifndef BSSN_PROFILE_SCALING_RUN
             // after evolve(), like the CPU driver
