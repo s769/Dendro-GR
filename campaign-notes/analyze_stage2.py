@@ -255,17 +255,21 @@ def legendre_basis(x, deg):
     return B
 
 
-def fit_clock_leg(uc, zc, ug, zfg, deg=3, amp_weight=0.3):
-    """Fit tau(u) = u + sum_{k=0..deg} c_k * P_k(x), x in [-1, 1] (orthogonal Legendre basis!).
-    Warm-starts degree-by-degree from k=1..deg for smooth, unique coefficients across parameters."""
+def fit_clock_leg(uc, zc, ug, zfg, deg=3, amp_weight=0.1):
+    """Fit direct coordinate-time warp tau(u) = u + sum_{k=0..deg} c_k * P_k(x), x in [-1, 1]
+    such that psi_model(u) = psi_c(tau(u)) = A_c(tau(u)) * exp(i * phi_c(tau(u))).
+    Aligns the integer 2*pi branch at u0 (identical t=0 initial data) so c0..c_deg are
+    uniquely pinned even during gentle inspiral (no sloppy null direction).
+    Warm-starts degree-by-degree from d=1..deg with a soft monotonicity barrier (dtau/du >= 0.1)."""
     u0, u1 = ug[0], ug[-1]
-    dt = ug[1] - ug[0]
     x = 2.0 * (ug - u0) / (u1 - u0) - 1.0
     Ac = np.abs(zc)
     pc = np.unwrap(np.angle(zc))
-    wc = np.gradient(pc, uc)
     Afg = np.abs(zfg)
     pfg = np.unwrap(np.angle(zfg))
+    # Align integer 2*pi branch at u0
+    pc0 = np.interp(u0, uc, pc)
+    pc = pc - 2.0 * np.pi * np.round((pc0 - pfg[0]) / (2.0 * np.pi))
 
     c_prev = None
     for d in range(1, deg + 1):
@@ -273,13 +277,10 @@ def fit_clock_leg(uc, zc, ug, zfg, deg=3, amp_weight=0.3):
         def resid(c):
             tau = ug + c @ B
             dtau = np.gradient(tau, ug)
-            # Soft monotonicity barrier to keep clock physically invertible (dtau/du >= 0.1)
             mono_pen = 50.0 * np.maximum(0.1 - dtau, 0.0)
-            w = np.interp(tau, uc, wc)
-            ph = np.concatenate([[0.0], np.cumsum(0.5 * (w[1:] + w[:-1]) * dt)])
+            ph = np.interp(tau, uc, pc)
             A = np.interp(tau, uc, Ac)
             dp = ph - pfg
-            dp -= dp.mean()
             return np.concatenate([dp, amp_weight * (np.log(A + 1e-300) - np.log(Afg + 1e-300)), mono_pen])
         c0 = np.zeros(d + 1)
         if c_prev is not None:
@@ -296,14 +297,9 @@ def apply_clock(uc, zc, ug, tau, m_is_zero=False):
     if m_is_zero:
         # Stage 1 finding: for non-oscillatory m=0 modes, warp Re/Im directly in time!
         return np.interp(tau, uc, zc.real) + 1j * np.interp(tau, uc, zc.imag)
-    dt = ug[1] - ug[0]
     Ac = np.abs(zc)
     pc = np.unwrap(np.angle(zc))
-    wc = np.gradient(pc, uc)
-    w = np.interp(tau, uc, wc)
-    ph = np.concatenate([[0.0], np.cumsum(0.5 * (w[1:] + w[:-1]) * dt)])
-    A = np.interp(tau, uc, Ac)
-    return A * np.exp(1j * ph)
+    return np.interp(tau, uc, Ac) * np.exp(1j * np.interp(tau, uc, pc))
 
 
 def gp_fit_predict(X_tr, y_tr, X_te, noise_floor=1e-6):
