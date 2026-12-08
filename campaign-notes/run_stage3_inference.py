@@ -94,6 +94,9 @@ def eval_1d_benchmark(name, cases, anchor_sets, held_out_idx, deg=3, mass=100.0,
         u_pk = uf[mk_post][int(np.argmax(np.abs(zf[mk_post])))] if np.any(mk_post) else uf[-1]
         u_ends.append(min(uf[-1] - 1.0, uc[-1] - 1.0, u_pk + 25.0 if u_pk < uf[-1] - 30.0 else uf[-1] - 1.0))
     u1 = min(u_ends)
+    if u1 <= u0 + 35.0:
+        print(f"  [SKIP] overlap u1={u1:.1f} too short (waiting for fine runs to pass u>{u0+35:.0f}).")
+        return
     ug = np.arange(u0, u1, dt)
     x_leg = 2.0 * (ug - u0) / (u1 - u0) - 1.0
     B = s2.legendre_basis(x_leg, deg)
