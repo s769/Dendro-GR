@@ -2300,6 +2300,13 @@ int BSSNCtxGPU::grid_transfer(const ot::Mesh* m_new) {
     };
     const double g0 = gt_tm ? gtn() : 0.0;
     DVec& m_evar = m_var[VL::CPU_EV];
+    // Refresh host ghost nodes before host interGridTransfer: the device RK
+    // update never writes ghost nodes, and callers such as DENDRO_MESH_REPLAY
+    // skip is_remesh() (which otherwise performed this exchange).
+    if (m_uiMesh->isActive() && m_uiMesh->getMPICommSizeGlobal() > 1) {
+        m_uiMesh->readFromGhostBegin(m_evar.get_vec_ptr(), m_evar.get_dof());
+        m_uiMesh->readFromGhostEnd(m_evar.get_vec_ptr(), m_evar.get_dof());
+    }
     DVec::grid_transfer(m_uiMesh, m_new, m_evar);
     const double g1 = gt_tm ? gtn() : 0.0;
     ot::dealloc_mpi_ctx<DendroScalar>(m_uiMesh, m_mpi_ctx, BSSN_NUM_VARS,
