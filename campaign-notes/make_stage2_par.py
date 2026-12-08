@@ -68,7 +68,8 @@ def _adm_pt_pr(q, D, chi1, chi2):
         gS = 2.0 + (3.0 / 8.0) * nu * p2 - (9.0 / 2.0 + 3.0 / 2.0 * nu) * u
         gSs = 1.5 + (-5.0 / 8.0 + 0.5 * nu) * p2 - (5.0 + 2.0 * nu) * u
         H_SO = (L * u ** 3) * (gS * S + gSs * S_star)
-        H_SS = 0.5 * u ** 3 * (S0 ** 2) / nu
+        # 2PN SS (Damour 2001 Eq. 3.7): H_SS = +(1/(2 r^3 nu)) * [3(S0.n)^2 - S0^2] = -0.5 u^3 S0^2 / nu (aligned z)
+        H_SS = -0.5 * u ** 3 * (S0 ** 2) / nu
         return H0 + H1 + H2 + H3 + H_SO + H_SS
 
     def solve_L(r_val):
@@ -147,6 +148,12 @@ def write_par(
     tpid_dir=None,
 ):
     m1, m2, off_x, pr, pt = qc_params(q, chi1, chi2, D=8.0)
+    # CRITICAL (grUtils.cpp:179-188): when TPID_GIVE_BARE_MASS=1, grUtils overwrites
+    # TPID::par_m_plus/minus with BSSN_BH{1,2}.MASS (ADM masses!), ignoring TPID_TARGET_M_*.
+    # When TPID_GIVE_BARE_MASS=0, grUtils sets TPID::par_m_plus/minus = TPID_TARGET_M_PLUS/MINUS,
+    # and TwoPunctures() in bssnSolverCUDA only calls TPRestore() (never runs Newton!).
+    # So for evolution runs (--tpid-dir given), we set TPID_GIVE_BARE_MASS=0 and pass the
+    # exact solved bare masses in TPID_TARGET_M_PLUS/MINUS while keeping BSSN_BH{1,2}.MASS = ADM masses!
     give_bare = 0
     target_mp, target_mm = m1, m2
     if tpid_dir is not None:
@@ -156,7 +163,7 @@ def write_par(
         ms = re.findall(r"Bare masses:\s*mp=([0-9.eE+-]+),\s*mm=([0-9.eE+-]+)", tlog)
         if not ms:
             raise RuntimeError(f"Could not find solved bare masses in {tdir}/tpid.log")
-        give_bare = 1
+        give_bare = 0
         target_mp, target_mm = float(ms[-1][0]), float(ms[-1][1])
         tpid_n = (
             int(re.search(r"TPID_NPOINTS_A = (\d+)", tpar).group(1)),
@@ -216,7 +223,7 @@ def write_par(
         ("TPID_NPOINTS_B", str(tpid_n[1])),
         ("TPID_NPOINTS_PHI", str(tpid_n[2])),
         ("TPID_NEWTON_TOL", "1e-13"),
-        ("TPID_ADM_TOL", "1e-12"),
+        ("TPID_ADM_TOL", "1e-10"),
         ("TPID_FILEPREFIX", f'"{tpid_prefix}"'),
         ("BSSN_GW_NUM_LMODES", "3"),
         ("BSSN_GW_L_MODES", "[ 2, 3, 4 ]"),

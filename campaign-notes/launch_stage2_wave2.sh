@@ -45,11 +45,11 @@ submit_fine() {
 }
 
 echo "=== Submitting Stage 2 Wave 2: L2=(16,14) Fine References (4 nodes = 32 GCDs) ==="
-submit_fine "q2p00_L16_14"       "q2p00"       2.00  0.0  0.0 245 4
-submit_fine "q2p50_L16_14"       "q2p50"       2.50  0.0  0.0 265 4
-submit_fine "q3p00_L16_14"       "q3p00"       3.00  0.0  0.0 280 4
-submit_fine "q4p00_L16_14"       "q4p00"       4.00  0.0  0.0 300 4
-submit_fine "q2p00_cm0p4_L16_14" "q2p00_cm0p4" 2.00 -0.4 -0.4 220 3
-submit_fine "q2p00_cp0p4_L16_14" "q2p00_cp0p4" 2.00  0.4  0.4 275 4
-submit_fine "q2p00_cp0p6_L16_14" "q2p00_cp0p6" 2.00  0.6  0.6 295 4
+submit_fine "q2p00_L16_14"       "q2p00"       2.00  0.0  0.0 260 4
+submit_fine "q2p50_L16_14"       "q2p50"       2.50  0.0  0.0 275 4
+submit_fine "q3p00_L16_14"       "q3p00"       3.00  0.0  0.0 290 4
+submit_fine "q4p00_L16_14"       "q4p00"       4.00  0.0  0.0 310 4
+submit_fine "q2p00_cm0p4_L16_14" "q2p00_cm0p4" 2.00 -0.4 -0.4 230 3
+submit_fine "q2p00_cp0p4_L16_14" "q2p00_cp0p4" 2.00  0.4  0.4 280 4
+submit_fine "q2p00_cp0p6_L16_14" "q2p00_cp0p6" 2.00  0.6  0.6 300 4
 echo "=== Stage 2 Wave 2 submission complete ==="

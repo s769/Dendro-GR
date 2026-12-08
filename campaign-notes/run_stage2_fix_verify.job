@@ -1,0 +1,82 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dgr_s2_fixv
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/stage2/fix_verify-%j.out
+#SBATCH -t 0:25:00
+#SBATCH -p batch
+#SBATCH -N 1
+
+set -euo pipefail
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+export MPICH_GPU_SUPPORT_ENABLED=1
+ulimit -c 0 2>/dev/null || true
+
+S2="/lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/stage2"
+TP="${S2}/tpid"
+VDIR="${S2}/fix_verify_job${SLURM_JOB_ID}"
+mkdir -p "$VDIR"
+TPID_BIN="${DENDRO_BUILD}/BSSN_GR/tpid"
+SOLVER_BIN="${DENDRO_BUILD}/BSSN_GR/bssnSolverCUDA"
+GEN="${DENDRO_ROOT}/campaign-notes/make_stage2_par.py"
+
+echo "=== [1/2] Re-solving 3 spinning TPIDs (fixed H_SS sign) + q1p00 in parallel (14 thr each) ==="
+SPECS=(
+  "q1p00:1.00:0.0:0.0:65,78,10"
+  "q2p00_cm0p4:2.00:-0.4:-0.4:80,94,12"
+  "q2p00_cp0p4:2.00:0.4:0.4:80,94,12"
+  "q2p00_cp0p6:2.00:0.6:0.6:80,94,12"
+)
+PIDS=()
+for spec in "${SPECS[@]}"; do
+  IFS=: read -r tag q c1 c2 tn <<< "$spec"
+  d="${TP}/${tag}"
+  rm -rf "$d"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  python3 "$GEN" --out "$d/tpid.par.toml" --q "$q" --chi1 "$c1" --chi2 "$c2" \
+    --lev-small 15 --lev-big 14 --tend 1.0 --tpid-prefix "tp_${tag}" --tpid-n "$tn"
+  (
+    cd "$d"
+    env OMP_NUM_THREADS=14 TP_OMP_THREADS=14 "$TPID_BIN" tpid.par.toml 14 > tpid.log 2>&1
+    rc=$?
+    bm=$(grep "Bare masses:" tpid.log | tail -n 1)
+    echo "  [done] ${tag} rc=${rc} | ${bm}"
+    exit $rc
+  ) &
+  PIDS+=($!)
+done
+fail=0
+for pid in "${PIDS[@]}"; do wait "$pid" || fail=$((fail + 1)); done
+echo "TPID solve failures=${fail}"
+[[ "$fail" -eq 0 ]] || exit 1
+
+echo ""
+echo "=== [2/2] Verify exact bare-mass restore, C_HAM, and spin orbital hang-up (T=50 M) ==="
+check_run() {
+  local name="$1" tag="$2" q="$3" c1="$4" c2="$5" ls="$6" lb="$7" tend="$8"
+  local d="${VDIR}/${name}"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  python3 "$GEN" --out "$d/local.par.toml" --q "$q" --chi1 "$c1" --chi2 "$c2" \
+    --lev-small "$ls" --lev-big "$lb" --tend "$tend" \
+    --tpid-prefix "tp_${tag}" --tpid-dir "${TP}/${tag}" --remesh-freq 50
+  ln -sf "${TP}/${tag}/tp_${tag}_tpid_sol.bin" "${d}/tp_${tag}_tpid_sol.bin"
+  cd "$d"
+  srun -N 1 -n 8 -c 7 --gpus-per-task=1 --gpu-bind=closest \
+    env OMP_NUM_THREADS=7 DENDRO_GW_SHELL_ONLY=1 DENDRO_BH_TRACK_FREQ=1 \
+    "$SOLVER_BIN" local.par.toml 1 > run.log 2>&1
+  echo "--- ${name} ---"
+  grep -A 3 "resolved inversion" run.log | head -n 4
+  grep "C_HAM" run.log | head -n 3
+  python3 -c "
+import numpy as np
+a = np.loadtxt('dat/dgr_BHLocations.dat', skiprows=1)
+t = a[:,1]; sep = np.linalg.norm(a[:,2:5]-a[:,5:8], axis=1)
+phi = np.unwrap(np.arctan2(a[:,3]-a[:,6], a[:,2]-a[:,5]))
+print(f'  t_end={t[-1]:.1f}  sep(0)={sep[0]:.3f}  sep(25)={np.interp(25,t,sep):.3f}  sep(50)={np.interp(50,t,sep):.3f}  sep(end)={sep[-1]:.3f}  orbits={phi[-1]/(2*np.pi):.3f}')
+"
+}
+
+check_run "q2_cm0p4_L14_13" "q2p00_cm0p4" 2.0 -0.4 -0.4 14 13 50.0
+check_run "q2_c0_L14_13"    "q2p00"       2.0  0.0  0.0 14 13 50.0
+check_run "q2_cp0p6_L14_13" "q2p00_cp0p6" 2.0  0.6  0.6 14 13 50.0
+check_run "q1p25_L13_13"    "q1p25"       1.25 0.0  0.0 13 13 100.0
+echo "=== Fix verify complete: $(date) ==="

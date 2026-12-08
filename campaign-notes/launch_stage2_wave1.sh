@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Launch Stage 2 Wave 1 (all L0, L1, and L2=(15,15) runs across q in [1.25, 4.0] + aligned spin at q=2).
+# Launch Stage 2 Wave 1 (CLEAN exact-bare-mass relaunch):
+#   - Group 1: q in {1.00, 1.25, 1.50, 2.00} uniform L=(13,13)/(14,14)/(15,15) (L15 on 4 nodes = 32 GCDs!)
+#   - Group 2: q in {2.00, 2.50, 3.00, 4.00} mass-aware L0=(14,13) & L1=(15,14) + Gate H3 frozen-mesh FD at q=2.00
+#   - Group 3: Aligned-spin slice at q=2.00, chi in {-0.4, +0.4, +0.6}, L0=(14,13) & L1=(15,14)
 set -euo pipefail
 
 REPO="/ccs/home/srvenkat/Dendro-GR"
@@ -18,7 +21,8 @@ submit_case() {
   if [[ ! -f "$d/local.par.toml" ]]; then
     python3 "$GEN" --out "$d/local.par.toml" --q "$q" --chi1 "$c1" --chi2 "$c2" \
       --lev-small "$ls" --lev-big "$lb" --tend "$tend" \
-      --tpid-prefix "tp_${tptag}" --tpid-dir "${TP}/${tptag}" --remesh-freq 50 --checkpt-freq "$ckpt" >/dev/null
+      --tpid-prefix "tp_${tptag}" --tpid-dir "${TP}/${tptag}" \
+      --remesh-freq 50 --checkpt-freq "$ckpt" >/dev/null
   fi
   ln -sf "${TP}/${tptag}/tp_${tptag}_tpid_sol.bin" "${d}/tp_${tptag}_tpid_sol.bin"
   if [[ -f "$d/DONE" ]]; then
@@ -44,50 +48,53 @@ submit_case() {
   LAST_JID="$prev_jid"
 }
 
-echo "=== Submitting Stage 2 Wave 1 (Group 1: q in [1.25, 2.0] uniform L=13/14/15) ==="
-submit_case "q1p25_L13_13" "q1p25" 1.25 0.0 0.0 13 13 225 1 8  0    1 "" ""
-submit_case "q1p25_L14_14" "q1p25" 1.25 0.0 0.0 14 14 225 1 8  5000 2 "" ""
-submit_case "q1p25_L15_15" "q1p25" 1.25 0.0 0.0 15 15 225 2 16 5000 3 "" ""
+echo "=== Submitting Stage 2 Wave 1 (Group 1: q in [1.00, 2.00] uniform L=13/14/15) ==="
+submit_case "q1p00_L13_13" "q1p00" 1.00 0.0 0.0 13 13 245 1 8  0    1 "" ""
+submit_case "q1p00_L14_14" "q1p00" 1.00 0.0 0.0 14 14 245 1 8  5000 2 "" ""
+submit_case "q1p00_L15_15" "q1p00" 1.00 0.0 0.0 15 15 245 4 32 5000 2 "" ""
 
-submit_case "q1p50_L13_13" "q1p50" 1.50 0.0 0.0 13 13 230 1 8  0    1 "" ""
-submit_case "q1p50_L14_14" "q1p50" 1.50 0.0 0.0 14 14 230 1 8  5000 2 "" ""
-submit_case "q1p50_L15_15" "q1p50" 1.50 0.0 0.0 15 15 230 2 16 5000 3 "" ""
+submit_case "q1p25_L13_13" "q1p25" 1.25 0.0 0.0 13 13 245 1 8  0    1 "" ""
+submit_case "q1p25_L14_14" "q1p25" 1.25 0.0 0.0 14 14 245 1 8  5000 2 "" ""
+submit_case "q1p25_L15_15" "q1p25" 1.25 0.0 0.0 15 15 245 4 32 5000 2 "" ""
 
-submit_case "q2p00_L13_13" "q2p00" 2.00 0.0 0.0 13 13 245 1 8  0    1 "" ""
-submit_case "q2p00_L14_14" "q2p00" 2.00 0.0 0.0 14 14 245 1 8  5000 2 "" ""
-submit_case "q2p00_L15_15" "q2p00" 2.00 0.0 0.0 15 15 245 2 16 5000 3 "" ""
+submit_case "q1p50_L13_13" "q1p50" 1.50 0.0 0.0 13 13 250 1 8  0    1 "" ""
+submit_case "q1p50_L14_14" "q1p50" 1.50 0.0 0.0 14 14 250 1 8  5000 2 "" ""
+submit_case "q1p50_L15_15" "q1p50" 1.50 0.0 0.0 15 15 250 4 32 5000 2 "" ""
 
-echo "=== Submitting Stage 2 Wave 1 (Group 2: q in [2.0, 4.0] mass-aware L0=(14,13) & L1=(15,14)) ==="
-# q=2.00 L0=(14,13) records frozen mesh history for Gate H3!
-submit_case "q2p00_L14_13" "q2p00" 2.00 0.0 0.0 14 13 245 1 8  0    1 "MESH_RECORD_DIR=${S2}/mesh_rec/q2p00_L14_13" ""
+submit_case "q2p00_L13_13" "q2p00" 2.00 0.0 0.0 13 13 260 1 8  0    1 "" ""
+submit_case "q2p00_L14_14" "q2p00" 2.00 0.0 0.0 14 14 260 1 8  5000 2 "" ""
+submit_case "q2p00_L15_15" "q2p00" 2.00 0.0 0.0 15 15 260 4 32 5000 2 "" ""
+
+echo "=== Submitting Stage 2 Wave 1 (Group 2: q in [2.00, 4.00] mass-aware L0=(14,13) & L1=(15,14)) ==="
+# q=2.00 L0=(14,13) on 2 nodes (finishes in ~50 min, single job!) records frozen mesh history for Gate H3!
+submit_case "q2p00_L14_13" "q2p00" 2.00 0.0 0.0 14 13 260 2 16 0    1 "MESH_RECORD_DIR=${S2}/mesh_rec/q2p00_L14_13" ""
 J_REC_L14="$LAST_JID"
-submit_case "q1p98_L14_13_rep" "q1p98" 1.98 0.0 0.0 14 13 245 1 8 0 1 "MESH_REPLAY_DIR=${S2}/mesh_rec/q2p00_L14_13" "$J_REC_L14"
-submit_case "q2p02_L14_13_rep" "q2p02" 2.02 0.0 0.0 14 13 245 1 8 0 1 "MESH_REPLAY_DIR=${S2}/mesh_rec/q2p00_L14_13" "$J_REC_L14"
+submit_case "q1p98_L14_13_rep" "q1p98" 1.98 0.0 0.0 14 13 260 2 16 0 1 "MESH_REPLAY_DIR=${S2}/mesh_rec/q2p00_L14_13" "$J_REC_L14"
+submit_case "q2p02_L14_13_rep" "q2p02" 2.02 0.0 0.0 14 13 260 2 16 0 1 "MESH_REPLAY_DIR=${S2}/mesh_rec/q2p00_L14_13" "$J_REC_L14"
 
-# q=2.00 L1=(15,14) on 2 nodes (16 GCDs) records frozen mesh history for Gate H3!
-submit_case "q2p00_L15_14" "q2p00" 2.00 0.0 0.0 15 14 245 2 16 5000 2 "MESH_RECORD_DIR=${S2}/mesh_rec/q2p00_L15_14" ""
+# q=2.00 L1=(15,14) on 4 nodes (finishes in ~70 min, single job!) records frozen mesh history for Gate H3!
+submit_case "q2p00_L15_14" "q2p00" 2.00 0.0 0.0 15 14 260 4 32 0    1 "MESH_RECORD_DIR=${S2}/mesh_rec/q2p00_L15_14" ""
 J_REC_L15="$LAST_JID"
-submit_case "q1p98_L15_14_rep" "q1p98" 1.98 0.0 0.0 15 14 245 2 16 0 1 "MESH_REPLAY_DIR=${S2}/mesh_rec/q2p00_L15_14" "$J_REC_L15"
-submit_case "q2p02_L15_14_rep" "q2p02" 2.02 0.0 0.0 15 14 245 2 16 0 1 "MESH_REPLAY_DIR=${S2}/mesh_rec/q2p00_L15_14" "$J_REC_L15"
+submit_case "q1p98_L15_14_rep" "q1p98" 1.98 0.0 0.0 15 14 260 4 32 0 1 "MESH_REPLAY_DIR=${S2}/mesh_rec/q2p00_L15_14" "$J_REC_L15"
+submit_case "q2p02_L15_14_rep" "q2p02" 2.02 0.0 0.0 15 14 260 4 32 0 1 "MESH_REPLAY_DIR=${S2}/mesh_rec/q2p00_L15_14" "$J_REC_L15"
 
-submit_case "q2p50_L14_13" "q2p50" 2.50 0.0 0.0 14 13 265 1 8  5000 2 "" ""
-submit_case "q2p50_L15_14" "q2p50" 2.50 0.0 0.0 15 14 265 2 16 5000 2 "" ""
+submit_case "q2p50_L14_13" "q2p50" 2.50 0.0 0.0 14 13 275 1 8  5000 2 "" ""
+submit_case "q2p50_L15_14" "q2p50" 2.50 0.0 0.0 15 14 275 2 16 5000 2 "" ""
 
-submit_case "q3p00_L14_13" "q3p00" 3.00 0.0 0.0 14 13 280 1 8  5000 2 "" ""
-submit_case "q3p00_L15_14" "q3p00" 3.00 0.0 0.0 15 14 280 2 16 5000 2 "" ""
+submit_case "q3p00_L14_13" "q3p00" 3.00 0.0 0.0 14 13 290 1 8  5000 2 "" ""
+submit_case "q3p00_L15_14" "q3p00" 3.00 0.0 0.0 15 14 290 2 16 5000 2 "" ""
 
-submit_case "q4p00_L13_13" "q4p00" 4.00 0.0 0.0 13 13 300 1 8  0    1 "" ""
-submit_case "q4p00_L14_13" "q4p00" 4.00 0.0 0.0 14 13 300 1 8  5000 2 "" ""
-submit_case "q4p00_L15_14" "q4p00" 4.00 0.0 0.0 15 14 300 2 16 5000 3 "" ""
+submit_case "q4p00_L14_13" "q4p00" 4.00 0.0 0.0 14 13 310 1 8  5000 2 "" ""
+submit_case "q4p00_L15_14" "q4p00" 4.00 0.0 0.0 15 14 310 2 16 5000 3 "" ""
 
 echo "=== Submitting Stage 2 Wave 1 (Group 3: Aligned-spin slice at q=2.0, L0=(14,13) & L1=(15,14)) ==="
-submit_case "q2p00_cm0p4_L14_13" "q2p00_cm0p4" 2.00 -0.4 -0.4 14 13 220 1 8  5000 2 "" ""
-submit_case "q2p00_cm0p4_L15_14" "q2p00_cm0p4" 2.00 -0.4 -0.4 15 14 220 2 16 5000 2 "" ""
+submit_case "q2p00_cm0p4_L14_13" "q2p00_cm0p4" 2.00 -0.4 -0.4 14 13 230 1 8  5000 2 "" ""
+submit_case "q2p00_cm0p4_L15_14" "q2p00_cm0p4" 2.00 -0.4 -0.4 15 14 230 2 16 5000 2 "" ""
 
-submit_case "q2p00_cp0p4_L14_13" "q2p00_cp0p4" 2.00  0.4  0.4 14 13 275 1 8  5000 2 "" ""
-submit_case "q2p00_cp0p4_L15_14" "q2p00_cp0p4" 2.00  0.4  0.4 15 14 275 2 16 5000 2 "" ""
+submit_case "q2p00_cp0p4_L14_13" "q2p00_cp0p4" 2.00  0.4  0.4 14 13 280 1 8  5000 2 "" ""
+submit_case "q2p00_cp0p4_L15_14" "q2p00_cp0p4" 2.00  0.4  0.4 15 14 280 2 16 5000 2 "" ""
 
-submit_case "q2p00_cp0p6_L14_13" "q2p00_cp0p6" 2.00  0.6  0.6 14 13 295 1 8  5000 2 "" ""
-submit_case "q2p00_cp0p6_L15_14" "q2p00_cp0p6" 2.00  0.6  0.6 15 14 295 2 16 5000 3 "" ""
+submit_case "q2p00_cp0p6_L14_13" "q2p00_cp0p6" 2.00  0.6  0.6 14 13 300 1 8  5000 2 "" ""
+submit_case "q2p00_cp0p6_L15_14" "q2p00_cp0p6" 2.00  0.6  0.6 15 14 300 2 16 5000 3 "" ""
 
 echo "=== Stage 2 Wave 1 submission complete ==="

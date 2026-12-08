@@ -60,26 +60,34 @@ def _parse_gw_lines(lines, ridx, areal=False):
 
 
 def case_exists(name):
+    if (S2_RUNS / name / "dat/dgr_GW_l2_m2.dat").exists():
+        return True
     if name in HORIZON_Q1:
         return (DATA_DIR / HORIZON_Q1[name][0]).exists()
-    return (S2_RUNS / name / "dat/dgr_GW_l2_m2.dat").exists()
+    return False
 
 
 def case_done(name):
+    if (S2_RUNS / name / "DONE").exists():
+        return True
+    if (S2_RUNS / name / "dat/dgr_GW_l2_m2.dat").exists():
+        return False
     if name in HORIZON_Q1:
         return True
-    return (S2_RUNS / name / "DONE").exists()
+    return False
 
 
 def load_mode(name, l, m, ridx=0, areal=False):
+    path = S2_RUNS / name / f"dat/dgr_GW_l{l}_m{m}.dat"
+    if path.exists():
+        lines = path.read_text().splitlines()
+        return _parse_gw_lines(lines, ridx, areal=areal)
     if name in HORIZON_Q1:
         tf_name, pfx = HORIZON_Q1[name]
         with tarfile.open(DATA_DIR / tf_name, "r:*") as tf:
             lines = tf.extractfile(f"{pfx}/dat/dgr_GW_l{l}_m{m}.dat").read().decode().splitlines()
         return _parse_gw_lines(lines, ridx, areal=areal)
-    path = S2_RUNS / name / f"dat/dgr_GW_l{l}_m{m}.dat"
-    lines = path.read_text().splitlines()
-    return _parse_gw_lines(lines, ridx, areal=areal)
+    raise FileNotFoundError(path)
 
 
 def load_bh_sep(name):
