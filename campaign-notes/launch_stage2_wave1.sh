@@ -79,22 +79,22 @@ submit_case "q1p98_L15_14_rep" "q1p98" 1.98 0.0 0.0 15 14 260 4 32 0 1 "MESH_REP
 submit_case "q2p02_L15_14_rep" "q2p02" 2.02 0.0 0.0 15 14 260 4 32 0 1 "MESH_REPLAY_DIR=${S2}/mesh_rec/q2p00_L15_14" "$J_REC_L15"
 
 submit_case "q2p50_L14_13" "q2p50" 2.50 0.0 0.0 14 13 275 1 8  5000 2 "" ""
-submit_case "q2p50_L15_14" "q2p50" 2.50 0.0 0.0 15 14 275 2 16 5000 2 "" ""
+submit_case "q2p50_L15_14" "q2p50" 2.50 0.0 0.0 15 14 275 4 32 5000 2 "" ""
 
-submit_case "q3p00_L14_13" "q3p00" 3.00 0.0 0.0 14 13 290 1 8  5000 2 "" ""
-submit_case "q3p00_L15_14" "q3p00" 3.00 0.0 0.0 15 14 290 2 16 5000 2 "" ""
+submit_case "q3p00_L14_13" "q3p00" 3.00 0.0 0.0 14 13 290 2 16 5000 2 "" ""
+submit_case "q3p00_L15_14" "q3p00" 3.00 0.0 0.0 15 14 290 4 32 5000 2 "" ""
 
-submit_case "q4p00_L14_13" "q4p00" 4.00 0.0 0.0 14 13 310 1 8  5000 2 "" ""
-submit_case "q4p00_L15_14" "q4p00" 4.00 0.0 0.0 15 14 310 2 16 5000 3 "" ""
+submit_case "q4p00_L14_13" "q4p00" 4.00 0.0 0.0 14 13 310 2 16 5000 2 "" ""
+submit_case "q4p00_L15_14" "q4p00" 4.00 0.0 0.0 15 14 310 4 32 5000 2 "" ""
 
 echo "=== Submitting Stage 2 Wave 1 (Group 3: Aligned-spin slice at q=2.0, L0=(14,13) & L1=(15,14)) ==="
 submit_case "q2p00_cm0p4_L14_13" "q2p00_cm0p4" 2.00 -0.4 -0.4 14 13 230 1 8  5000 2 "" ""
-submit_case "q2p00_cm0p4_L15_14" "q2p00_cm0p4" 2.00 -0.4 -0.4 15 14 230 2 16 5000 2 "" ""
+submit_case "q2p00_cm0p4_L15_14" "q2p00_cm0p4" 2.00 -0.4 -0.4 15 14 230 4 32 5000 2 "" ""
 
-submit_case "q2p00_cp0p4_L14_13" "q2p00_cp0p4" 2.00  0.4  0.4 14 13 280 1 8  5000 2 "" ""
-submit_case "q2p00_cp0p4_L15_14" "q2p00_cp0p4" 2.00  0.4  0.4 15 14 280 2 16 5000 2 "" ""
+submit_case "q2p00_cp0p4_L14_13" "q2p00_cp0p4" 2.00  0.4  0.4 14 13 280 2 16 5000 2 "" ""
+submit_case "q2p00_cp0p4_L15_14" "q2p00_cp0p4" 2.00  0.4  0.4 15 14 280 4 32 5000 2 "" ""
 
-submit_case "q2p00_cp0p6_L14_13" "q2p00_cp0p6" 2.00  0.6  0.6 14 13 300 1 8  5000 2 "" ""
-submit_case "q2p00_cp0p6_L15_14" "q2p00_cp0p6" 2.00  0.6  0.6 15 14 300 2 16 5000 3 "" ""
+submit_case "q2p00_cp0p6_L14_13" "q2p00_cp0p6" 2.00  0.6  0.6 14 13 300 2 16 5000 2 "" ""
+submit_case "q2p00_cp0p6_L15_14" "q2p00_cp0p6" 2.00  0.6  0.6 15 14 300 4 32 5000 2 "" ""
 
 echo "=== Stage 2 Wave 1 submission complete ==="

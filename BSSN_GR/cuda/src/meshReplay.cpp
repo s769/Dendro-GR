@@ -162,19 +162,23 @@ int apply_due_flags(ot::Mesh* mesh) {
     const int npes = mesh->getMPICommSizeGlobal();
     const DendroIntL step = g_events[g_next].step;
     std::vector<unsigned int> flags;
-    if (read_u32_vec(flags_path(step, rank, npes), flags) != 0) {
-        if (!rank)
-            std::cerr << "[mesh_replay] failed to read flags for step " << step
-                      << std::endl;
-        return 1;
+    int ok_local = (read_u32_vec(flags_path(step, rank, npes), flags) == 0);
+    if (!ok_local) {
+        std::cerr << "[mesh_replay] rank " << rank
+                  << " failed to read flags for step " << step << std::endl;
+    } else if (flags.size() != mesh->getNumLocalMeshElements()) {
+        std::cerr << "[mesh_replay] rank " << rank << " flag size mismatch at step "
+                  << step << " (size " << flags.size() << " vs local "
+                  << mesh->getNumLocalMeshElements() << ")\n";
+        ok_local = 0;
     }
-    if (!mesh->setMeshRefinementFlags(flags)) {
-        if (!rank)
-            std::cerr << "[mesh_replay] setMeshRefinementFlags failed at step "
-                      << step << " (size " << flags.size() << " vs local "
-                      << mesh->getNumLocalMeshElements() << ")\n";
-        return 1;
-    }
+    int ok_all = ok_local;
+    MPI_Allreduce(&ok_local, &ok_all, 1, MPI_INT, MPI_MIN,
+                  mesh->getMPIGlobalCommunicator());
+    if (!ok_all) return 1;
+    // Note: setMeshRefinementFlags returns per-rank isMeshChangeLocal (which is
+    // legitimately false on ranks whose local flags are all OCT_NO_CHANGE).
+    (void)mesh->setMeshRefinementFlags(flags);
     if (!rank)
         std::cout << "[mesh_replay] applied flags step=" << step
                   << " time=" << g_events[g_next].time
@@ -221,13 +225,16 @@ int apply_init_flags(ot::Mesh* mesh, unsigned int iter) {
     MPI_Allreduce(&have, &all, 1, MPI_INT, MPI_MIN,
                   mesh->getMPIGlobalCommunicator());
     if (!all) return 1;
-    if (!mesh->setMeshRefinementFlags(flags)) {
-        if (!rank)
-            std::cerr << "[mesh_replay] INIT setMeshRefinementFlags failed iter "
-                      << iter << " (size " << flags.size() << " vs local "
-                      << mesh->getNumLocalMeshElements() << ")\n";
+    if (flags.size() != mesh->getNumLocalMeshElements()) {
+        std::cerr << "[mesh_replay] rank " << rank
+                  << " INIT flag size mismatch iter " << iter << " (size "
+                  << flags.size() << " vs local "
+                  << mesh->getNumLocalMeshElements() << ")\n";
         MPI_Abort(mesh->getMPIGlobalCommunicator(), 1);
     }
+    // Note: setMeshRefinementFlags returns per-rank isMeshChangeLocal, which is
+    // legitimately false on ranks whose local flags are all OCT_NO_CHANGE.
+    (void)mesh->setMeshRefinementFlags(flags);
     if (!rank)
         std::cout << "[mesh_replay] applied INIT flags iter=" << iter
                   << std::endl;
