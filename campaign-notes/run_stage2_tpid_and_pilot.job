@@ -1,0 +1,127 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dgr_s2_pilot
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/stage2/pilot-%j.out
+#SBATCH -t 0:30:00
+#SBATCH -p batch
+#SBATCH -N 2
+
+set -euo pipefail
+
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+export MPICH_GPU_SUPPORT_ENABLED=1
+ulimit -c 0 2>/dev/null || true
+
+S2ROOT="${DENDRO_RUNS}/stage2"
+TPDIR="${S2ROOT}/tpid"
+PILOTDIR="${S2ROOT}/pilot_job${SLURM_JOB_ID}"
+mkdir -p "$TPDIR" "$PILOTDIR"
+
+echo "=== Stage 2 TPID Batch Solve (11 configs) + Cap-16 Timing Pilot (job ${SLURM_JOB_ID}) ==="
+echo "Nodes: ${SLURM_JOB_NODELIST}  Date: $(date)"
+
+TPID_BIN="${DENDRO_BUILD}/BSSN_GR/tpid"
+SOLVER_BIN="${DENDRO_BUILD}/BSSN_GR/bssnSolverCUDA"
+GEN_PY="${DENDRO_ROOT}/campaign-notes/make_stage2_par.py"
+
+# Generate all 11 TPID parameter files
+# tag:q:chi1:chi2:nA,nB,nPhi
+CONFIGS=(
+  "q1p25:1.25:0.0:0.0:65,78,10"
+  "q1p50:1.50:0.0:0.0:72,86,10"
+  "q2p00:2.00:0.0:0.0:80,94,12"
+  "q2p50:2.50:0.0:0.0:84,98,12"
+  "q3p00:3.00:0.0:0.0:86,100,12"
+  "q4p00:4.00:0.0:0.0:90,103,12"
+  "q2p00_cm0p4:2.00:-0.4:-0.4:80,94,12"
+  "q2p00_cp0p4:2.00:0.4:0.4:80,94,12"
+  "q2p00_cp0p6:2.00:0.6:0.6:80,94,12"
+  "q1p98:1.98:0.0:0.0:80,94,12"
+  "q2p02:2.02:0.0:0.0:80,94,12"
+)
+
+for spec in "${CONFIGS[@]}"; do
+  IFS=: read -r tag q c1 c2 tn <<< "$spec"
+  d="${TPDIR}/${tag}"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  python3 "$GEN_PY" --out "$d/tpid.par.toml" --q "$q" --chi1 "$c1" --chi2 "$c2" \
+    --lev-small 15 --lev-big 14 --tend 1.0 --tpid-prefix "tp_${tag}" --tpid-n "$tn"
+done
+
+echo ""
+echo "=== [1/2] Solving 11 TPIDs in parallel across 2 nodes (6 on node 0, 5 on node 1) ==="
+t0=$(date +%s)
+NODES=($(scontrol show hostnames "$SLURM_JOB_NODELIST"))
+
+solve_group() {
+  local node="$1"; shift
+  local specs=("$@")
+  srun -N 1 -n 1 -w "$node" -c 56 --gpus=0 bash -lc "
+    source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh >/dev/null
+    PIDS=()
+    for spec in ${specs[*]}; do
+      tag=\${spec%%:*}
+      d='${TPDIR}/'\${tag}
+      if [[ -f \"\${d}/tp_\${tag}_tpid_sol.bin\" ]]; then
+        echo \"  [skip] \${tag} already solved\"
+        continue
+      fi
+      (
+        cd \"\$d\"
+        env OMP_NUM_THREADS=9 TP_OMP_THREADS=9 '${TPID_BIN}' tpid.par.toml 9 > tpid.log 2>&1
+        rc=\$?
+        res=\$(grep -E 'Newton|Found bare|ADM mass|residual' tpid.log | tail -n 3 | tr '\n' ' ')
+        echo \"  [done] \${tag} (on \$(hostname)) rc=\${rc} size=\$(du -h tp_\${tag}_tpid_sol.bin 2>/dev/null | awk '{print \$1}') | \${res}\"
+        exit \$rc
+      ) &
+      PIDS+=(\$!)
+    done
+    fail=0
+    for pid in \"\${PIDS[@]}\"; do wait \"\$pid\" || fail=\$((fail+1)); done
+    exit \$fail
+  "
+}
+
+solve_group "${NODES[0]}" "${CONFIGS[@]:0:6}" &
+PID0=$!
+solve_group "${NODES[1]}" "${CONFIGS[@]:6:5}" &
+PID1=$!
+fail=0
+wait "$PID0" || fail=$((fail + 1))
+wait "$PID1" || fail=$((fail + 1))
+t1=$(date +%s)
+echo "=== TPID batch complete in $((t1 - t0))s (node_failures=${fail}) ==="
+if [[ "$fail" -ne 0 ]]; then
+  echo "ERROR: some TPID solves failed; aborting pilot."
+  exit 1
+fi
+
+echo ""
+echo "=== [2/2] Cap-16 Timing & VRAM Pilot (10 RK4 steps, 8 GCDs vs 16 GCDs) ==="
+run_pilot() {
+  local name="$1" tag="$2" q="$3" ls="$4" lb="$5" nodes="$6" np="$7" tend="$8"
+  local d="${PILOTDIR}/${name}"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  python3 "$GEN_PY" --out "$d/local.par.toml" --q "$q" --chi1 0.0 --chi2 0.0 \
+    --lev-small "$ls" --lev-big "$lb" --tend "$tend" --tpid-prefix "tp_${tag}"
+  ln -sf "${TPDIR}/${tag}/tp_${tag}_tpid_sol.bin" "${d}/tp_${tag}_tpid_sol.bin"
+  echo "--- PILOT ${name}: q=${q} L=(${ls},${lb}) nodes=${nodes} np=${np} tend=${tend} ---"
+  cd "$d"
+  srun -N "$nodes" -n "$np" -c 7 --gpus-per-task=1 --gpu-bind=closest \
+    env OMP_NUM_THREADS=7 DENDRO_TIME_STEPS=1 DENDRO_GW_SHELL_ONLY=1 DENDRO_BH_TRACK_FREQ=1 \
+    "$SOLVER_BIN" local.par.toml 1 > run.log 2>&1
+  rc=$?
+  echo "rc=${rc}"
+  grep -E 'old mesh|lmin:|dt:|\[rhs-stage\]|\[rhs-mean-ss\]|\[step-time\]|ETS time' run.log | tail -n 12
+}
+
+# 10 steps at max_lev=16 -> dt = 0.0020345 -> tend = 0.0205
+# 10 steps at max_lev=15 -> dt = 0.0040690 -> tend = 0.0410
+run_pilot "q2_L15_14_np8"  "q2p00" 2.0 15 14 1 8  0.0410
+run_pilot "q2_L16_15_np8"  "q2p00" 2.0 16 15 1 8  0.0205
+run_pilot "q2_L16_15_np16" "q2p00" 2.0 16 15 2 16 0.0205
+run_pilot "q4_L15_14_np8"  "q4p00" 4.0 15 14 1 8  0.0410
+run_pilot "q4_L16_14_np8"  "q4p00" 4.0 16 14 1 8  0.0205
+run_pilot "q4_L16_14_np16" "q4p00" 4.0 16 14 2 16 0.0205
+
+echo "=== Stage 2 pilot complete: $(date) ==="

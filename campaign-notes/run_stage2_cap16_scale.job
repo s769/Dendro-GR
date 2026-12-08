@@ -1,0 +1,46 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dgr_s2_c16sc
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/stage2/cap16_scale-%j.out
+#SBATCH -t 0:20:00
+#SBATCH -p batch
+#SBATCH -N 4
+
+set -euo pipefail
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+export MPICH_GPU_SUPPORT_ENABLED=1
+ulimit -c 0 2>/dev/null || true
+
+S2ROOT="${DENDRO_RUNS}/stage2"
+TPDIR="${S2ROOT}/tpid"
+PDIR="${S2ROOT}/cap16_scale_job${SLURM_JOB_ID}"
+mkdir -p "$PDIR"
+SOLVER_BIN="${DENDRO_BUILD}/BSSN_GR/bssnSolverCUDA"
+GEN_PY="${DENDRO_ROOT}/campaign-notes/make_stage2_par.py"
+
+run_case() {
+  local name="$1" tag="$2" q="$3" c1="$4" c2="$5" ls="$6" lb="$7" nodes="$8" np="$9" tend="${10}"
+  local d="${PDIR}/${name}"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  python3 "$GEN_PY" --out "$d/local.par.toml" --q "$q" --chi1 "$c1" --chi2 "$c2" \
+    --lev-small "$ls" --lev-big "$lb" --tend "$tend" \
+    --tpid-prefix "tp_${tag}" --tpid-dir "${TPDIR}/${tag}"
+  ln -sf "${TPDIR}/${tag}/tp_${tag}_tpid_sol.bin" "${d}/tp_${tag}_tpid_sol.bin"
+  echo "--- ${name}: q=${q} chi=(${c1},${c2}) L=(${ls},${lb}) nodes=${nodes} np=${np} ---"
+  cd "$d"
+  srun -N "$nodes" -n "$np" -c 7 --gpus-per-task=1 --gpu-bind=closest \
+    env OMP_NUM_THREADS=7 DENDRO_TIME_STEPS=1 DENDRO_GW_SHELL_ONLY=1 DENDRO_BH_TRACK_FREQ=1 \
+    "$SOLVER_BIN" local.par.toml 1 > run.log 2>&1
+  echo "rc=$?"
+  grep -E 'new mesh|lmin:|dt:|C_HAM|\[rhs-stage\]|\[rhs-mean-ss\]|\[step-time\]|ETS time' run.log | tail -n 10
+}
+
+run_case "q1p5_L15_15_np16"     "q1p50"       1.5 0.0 0.0 15 15 2 16 0.0410
+run_case "q2_cp0p6_L15_14_np16" "q2p00_cp0p6" 2.0 0.6 0.6 15 14 2 16 0.0410
+run_case "q2_L16_14_np8"        "q2p00"       2.0 0.0 0.0 16 14 1 8  0.0205
+run_case "q2_L16_14_np16"       "q2p00"       2.0 0.0 0.0 16 14 2 16 0.0205
+run_case "q2_L16_14_np32"       "q2p00"       2.0 0.0 0.0 16 14 4 32 0.0205
+run_case "q4_L16_14_np8"        "q4p00"       4.0 0.0 0.0 16 14 1 8  0.0205
+run_case "q4_L16_14_np16"       "q4p00"       4.0 0.0 0.0 16 14 2 16 0.0205
+run_case "q4_L16_14_np32"       "q4p00"       4.0 0.0 0.0 16 14 4 32 0.0205
+echo "=== Cap-16 scaling pilot complete: $(date) ==="

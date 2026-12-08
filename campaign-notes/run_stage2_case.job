@@ -1,0 +1,65 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -p batch
+#SBATCH -t 2:00:00
+
+# Reusable, self-resuming Stage 2 Slurm runner.
+# Required env: CASE_DIR, NODES, NP
+# Optional env: MESH_RECORD_DIR, MESH_REPLAY_DIR
+set -euo pipefail
+
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+export MPICH_GPU_SUPPORT_ENABLED=1
+export OMP_NUM_THREADS=7
+export DENDRO_GW_SHELL_ONLY=1
+export DENDRO_BH_TRACK_FREQ=1
+ulimit -c 0 2>/dev/null || true
+
+cd "$CASE_DIR"
+if [[ -f DONE ]]; then
+  echo "=== [SKIP] ${CASE_DIR} already DONE ==="
+  exit 0
+fi
+
+# Auto-enable checkpoint restore if a completed checkpoint exists
+if ls cp/*.latest >/dev/null 2>&1; then
+  echo "=== [RESUME] Found checkpoint in ${CASE_DIR}/cp; setting BSSN_RESTORE_SOLVER = 1 ==="
+  sed -i 's/^BSSN_RESTORE_SOLVER = .*/BSSN_RESTORE_SOLVER = 1/' local.par.toml
+fi
+
+EXTRA_ENV=()
+if [[ -n "${MESH_RECORD_DIR:-}" ]]; then
+  mkdir -p "$MESH_RECORD_DIR"
+  EXTRA_ENV+=("DENDRO_MESH_RECORD=${MESH_RECORD_DIR}")
+fi
+if [[ -n "${MESH_REPLAY_DIR:-}" ]]; then
+  EXTRA_ENV+=("DENDRO_MESH_REPLAY=${MESH_REPLAY_DIR}")
+fi
+
+LOG="run_${SLURM_JOB_ID}.log"
+echo "=== Stage 2 Case: ${CASE_DIR} (job ${SLURM_JOB_ID}, N=${NODES}, np=${NP}) ==="
+echo "Nodes: ${SLURM_JOB_NODELIST}  Date: $(date)"
+echo "Extra env: ${EXTRA_ENV[*]:-none}"
+
+t0=$(date +%s)
+set +e
+if [[ ${#EXTRA_ENV[@]} -gt 0 ]]; then
+  srun -N "$NODES" -n "$NP" -c 7 --gpus-per-task=1 --gpu-bind=closest \
+    env "${EXTRA_ENV[@]}" \
+    "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "$LOG" 2>&1
+else
+  srun -N "$NODES" -n "$NP" -c 7 --gpus-per-task=1 --gpu-bind=closest \
+    "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "$LOG" 2>&1
+fi
+rc=$?
+set -e
+t1=$(date +%s)
+
+echo "=== Finished job ${SLURM_JOB_ID}: rc=${rc} wall=$((t1 - t0))s ($(date)) ==="
+tail -n 15 "$LOG" || true
+
+if [[ "$rc" -eq 0 ]] && grep -q "ETS time" "$LOG"; then
+  echo "job=${SLURM_JOB_ID} wall=$((t1 - t0))s $(date -Is)" > DONE
+  echo "=== MARKED DONE: ${CASE_DIR} ==="
+fi
+exit 0
