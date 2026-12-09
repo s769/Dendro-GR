@@ -101,21 +101,53 @@ def _adm_pt_pr(q, D, chi1, chi2):
     return P_r, P_t
 
 
+def _tm_pt_pr(q, D, chi1=0.0, chi2=0.0):
+    """Tichy & Marronetti (2011) Eqs. 20-21 / Kidder (1995) 2PN aligned-spin (P_r, P_t)."""
+    m1 = 1.0 / (1.0 + q)
+    m2 = q / (1.0 + q)
+    nu = m1 * m2
+    gmd = 1.0 / D
+    t0 = nu * np.sqrt(D) * (
+        1.0
+        + 2.0 * gmd
+        - 0.25 * (chi1 * (8.0 * m1 ** 2 + 7.0 * nu) + chi2 * (8.0 * m2 ** 2 + 7.0 * nu)) * (gmd ** 1.5)
+        + (0.5 * (5.0 - 9.0 * nu) + 1.5 * nu * chi1 * chi2) * (gmd ** 2)
+    )
+    t1 = -0.25 * nu * np.sqrt(D) * chi1 * (4.0 * m1 ** 2 + nu) * (gmd ** 1.5)
+    t2 = -0.25 * nu * np.sqrt(D) * chi2 * (4.0 * m2 ** 2 + nu) * (gmd ** 1.5)
+    pt = float((t0 + t1 + t2) / D)
+    rdot = -(64.0 / 5.0) * nu * (gmd ** 3) * (
+        1.0
+        - ((1751.0 + 588.0 * nu) / 336.0) * gmd
+        - ((7.0 / 12.0) * (chi1 * (19.0 * m1 ** 2 + 15.0 * nu) + chi2 * (19.0 * m2 ** 2 + 15.0 * nu)) - 4.0 * np.pi) * (gmd ** 1.5)
+        - (5.0 / 48.0) * nu * chi1 * chi2 * (59.0 - 173.0) * (gmd ** 2)
+    )
+    pr = float(nu * rdot)
+    return pr, pt
+
+
 def qc_params(q, chi1=0.0, chi2=0.0, D=8.0):
     m1 = 1.0 / (1.0 + q)
     m2 = q / (1.0 + q)
     nu = m1 * m2
     dm = m2 - m1
-    P_t0 = nu * float(np.polyval(_C_PT, nu))
-    P_r0 = (nu ** 2) * float(np.polyval(_C_PR, nu))
+    P_t_ref8 = nu * float(np.polyval(_C_PT, nu))
+    P_r_ref8 = (nu ** 2) * float(np.polyval(_C_PR, nu))
     off_x = 0.0 if abs(dm) < 1e-12 else 0.5 * D * dm * float(np.polyval(_C_OFF, nu))
-    if abs(chi1) > 0 or abs(chi2) > 0:
-        pr_s, pt_s = _adm_pt_pr(q, D, chi1, chi2)
-        pr_0, pt_0 = _adm_pt_pr(q, D, 0.0, 0.0)
-        P_t = P_t0 + (pt_s - pt_0)
-        P_r = P_r0 + (pr_s - pr_0)
+    if abs(D - 8.0) < 1e-9:
+        if abs(chi1) > 0 or abs(chi2) > 0:
+            pr_s, pt_s = _adm_pt_pr(q, D, chi1, chi2)
+            pr_0, pt_0 = _adm_pt_pr(q, D, 0.0, 0.0)
+            P_t = P_t_ref8 + (pt_s - pt_0)
+            P_r = P_r_ref8 + (pr_s - pr_0)
+        else:
+            P_t, P_r = P_t_ref8, P_r_ref8
     else:
-        P_t, P_r = P_t0, P_r0
+        # Calibrate Tichy-Marronetti 2PN (P_r, P_t) continuously to exact D=8.0 shipped pars
+        pr8_tm, pt8_tm = _tm_pt_pr(q, 8.0, 0.0, 0.0)
+        prD_tm, ptD_tm = _tm_pt_pr(q, D, chi1, chi2)
+        P_t = ptD_tm * (P_t_ref8 / pt8_tm)
+        P_r = prD_tm * (P_r_ref8 / pr8_tm)
     return m1, m2, off_x, P_r, P_t
 
 
@@ -146,8 +178,11 @@ def write_par(
     checkpt_freq=0,
     tpid_n=(80, 94, 12),
     tpid_dir=None,
+    sep=8.0,
+    amr_r1_override=None,
+    amr_r2_override=None,
 ):
-    m1, m2, off_x, pr, pt = qc_params(q, chi1, chi2, D=8.0)
+    m1, m2, off_x, pr, pt = qc_params(q, chi1, chi2, D=sep)
     # CRITICAL (grUtils.cpp:179-188): when TPID_GIVE_BARE_MASS=1, grUtils overwrites
     # TPID::par_m_plus/minus with BSSN_BH{1,2}.MASS (ADM masses!), ignoring TPID_TARGET_M_*.
     # When TPID_GIVE_BARE_MASS=0, grUtils sets TPID::par_m_plus/minus = TPID_TARGET_M_PLUS/MINUS,
@@ -170,7 +205,7 @@ def write_par(
             int(re.search(r"TPID_NPOINTS_B = (\d+)", tpar).group(1)),
             int(re.search(r"TPID_NPOINTS_PHI = (\d+)", tpar).group(1)),
         )
-    b = 4.0
+    b = 0.5 * sep
     x1 = off_x + b
     x2 = off_x - b
     # Dimensionful spin S_z = m^2 * chi; encode sign via SPIN_THETA (0 for >=0, pi for <0)
@@ -182,8 +217,8 @@ def write_par(
     max_lev = max(lev_small, lev_big)
     # Constant GW sampling interval dT ~ 0.5208 M matching Horizon run_resstudy2.sh (32/64/128/256 at caps 13/14/15/16)
     gwf = max(1, 32 * (1 << max(0, max_lev - 13)))
-    amr_r1 = round(2.0 * m1, 4)
-    amr_r2 = round(2.0 * m2, 4)
+    amr_r1 = round(2.0 * m1, 4) if amr_r1_override is None else float(amr_r1_override)
+    amr_r2 = round(2.0 * m2, 4) if amr_r2_override is None else float(amr_r2_override)
 
     text = BASE_PAR.read_text()
     bh1_str = (
@@ -214,7 +249,7 @@ def write_par(
         ("BSSN_BH1", bh1_str),
         ("BSSN_BH2", bh2_str),
         ("BSSN_RK_TIME_END", fmt_f(tend)),
-        ("TPID_PAR_B", "4.0"),
+        ("TPID_PAR_B", fmt_f(b)),
         ("TPID_CENTER_OFFSET", off_str),
         ("TPID_GIVE_BARE_MASS", str(give_bare)),
         ("TPID_TARGET_M_PLUS", fmt_f(target_mp)),
@@ -234,8 +269,8 @@ def write_par(
     dx1 = 800.0 / (2 ** lev_small * 6.0)
     dx2 = 800.0 / (2 ** lev_big * 6.0)
     print(
-        f"Wrote {out_path}: q={q:g} chi=({chi1:+.2f},{chi2:+.2f}) L=({lev_small},{lev_big}) "
-        f"dx1/m1={dx1/m1:.4f} dx2/m2={dx2/m2:.4f} tend={tend} gwf={gwf} Pt={pt:.6f} Pr={pr:.3e}"
+        f"Wrote {out_path}: q={q:g} D={sep:g} chi=({chi1:+.2f},{chi2:+.2f}) L=({lev_small},{lev_big}) "
+        f"R_AMR=({amr_r1:g},{amr_r2:g}) dx1/m1={dx1/m1:.4f} dx2/m2={dx2/m2:.4f} tend={tend} gwf={gwf} Pt={pt:.6f} Pr={pr:.3e}"
     )
 
 
@@ -253,11 +288,15 @@ def main():
     ap.add_argument("--checkpt-freq", type=int, default=0)
     ap.add_argument("--tpid-n", default="80,94,12")
     ap.add_argument("--tpid-dir", default=None, help="Load solved bare masses and TPID_NPOINTS_* from this solved TPID dir")
+    ap.add_argument("--sep", type=float, default=8.0, help="Initial coordinate separation D = 2*TPID_PAR_B (default 8.0)")
+    ap.add_argument("--amr-r1", type=float, default=None, help="Override BSSN_BH1_AMR_R and CONSTRAINT_R")
+    ap.add_argument("--amr-r2", type=float, default=None, help="Override BSSN_BH2_AMR_R and CONSTRAINT_R")
     a = ap.parse_args()
     tn = tuple(int(x) for x in a.tpid_n.split(","))
     write_par(
         a.out, a.q, a.chi1, a.chi2, a.lev_small, a.lev_big, a.tend,
-        a.tpid_prefix, a.remesh_freq, a.checkpt_freq, tn, tpid_dir=a.tpid_dir
+        a.tpid_prefix, a.remesh_freq, a.checkpt_freq, tn, tpid_dir=a.tpid_dir,
+        sep=a.sep, amr_r1_override=a.amr_r1, amr_r2_override=a.amr_r2,
     )
 
 

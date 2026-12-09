@@ -1,0 +1,90 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dgr_s4_tpid
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/stage4/tpid-%j.out
+#SBATCH -t 0:30:00
+#SBATCH -p batch
+#SBATCH -N 2
+
+set -euo pipefail
+
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+ulimit -c 0 2>/dev/null || true
+
+S4ROOT="${DENDRO_RUNS}/stage4"
+TPDIR="${S4ROOT}/tpid"
+mkdir -p "$TPDIR" "${S4ROOT}/runs" "${S4ROOT}/logs"
+
+echo "=== Stage 4 TPID Batch Solve (11 configs: 1 D=8.0 + 10 D=6.5) (job ${SLURM_JOB_ID}) ==="
+echo "Nodes: ${SLURM_JOB_NODELIST}  Date: $(date)"
+
+TPID_BIN="${DENDRO_BUILD}/BSSN_GR/tpid"
+GEN_PY="${DENDRO_ROOT}/campaign-notes/make_stage2_par.py"
+
+# tag:q:sep:chi1:chi2:nA,nB,nPhi
+CONFIGS=(
+  "d8_q1p38:1.38:8.0:0.0:0.0:70,84,10"
+  "d65_q1p00:1.00:6.5:0.0:0.0:65,78,10"
+  "d65_q1p25:1.25:6.5:0.0:0.0:65,78,10"
+  "d65_q1p38:1.38:6.5:0.0:0.0:70,84,10"
+  "d65_q1p50:1.50:6.5:0.0:0.0:72,86,10"
+  "d65_q2p00:2.00:6.5:0.0:0.0:80,94,12"
+  "d65_q2p50:2.50:6.5:0.0:0.0:84,98,12"
+  "d65_q3p00:3.00:6.5:0.0:0.0:86,100,12"
+  "d65_q2p00_cm0p4:2.00:6.5:-0.4:-0.4:80,94,12"
+  "d65_q2p00_cp0p4:2.00:6.5:0.4:0.4:80,94,12"
+  "d65_q2p00_cp0p6:2.00:6.5:0.6:0.6:80,94,12"
+)
+
+for spec in "${CONFIGS[@]}"; do
+  IFS=: read -r tag q sep c1 c2 tn <<< "$spec"
+  d="${TPDIR}/${tag}"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  python3 "$GEN_PY" --out "$d/tpid.par.toml" --q "$q" --sep "$sep" --chi1 "$c1" --chi2 "$c2" \
+    --lev-small 15 --lev-big 14 --tend 1.0 --tpid-prefix "tp_${tag}" --tpid-n "$tn"
+done
+
+echo ""
+echo "=== Solving 11 TPIDs in parallel across 2 nodes (6 on node 0, 5 on node 1) ==="
+t0=$(date +%s)
+NODES=($(scontrol show hostnames "$SLURM_JOB_NODELIST"))
+
+solve_group() {
+  local node="$1"; shift
+  local specs=("$@")
+  srun -N 1 -n 1 -w "$node" -c 56 --gpus=0 bash -lc "
+    source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh >/dev/null
+    PIDS=()
+    for spec in ${specs[*]}; do
+      tag=\${spec%%:*}
+      d='${TPDIR}/'\${tag}
+      if [[ -f \"\${d}/tp_\${tag}_tpid_sol.bin\" ]] && grep -q 'Bare masses:' \"\${d}/tpid.log\" 2>/dev/null; then
+        echo \"  [skip] \${tag} already solved\"
+        continue
+      fi
+      (
+        cd \"\$d\"
+        env OMP_NUM_THREADS=9 TP_OMP_THREADS=9 '${TPID_BIN}' tpid.par.toml 9 > tpid.log 2>&1
+        rc=\$?
+        res=\$(grep -E 'Newton|Bare masses:|ADM mass' tpid.log | tail -n 3 | tr '\n' ' ')
+        echo \"  [done] \${tag} (on \$(hostname)) rc=\${rc} size=\$(du -h tp_\${tag}_tpid_sol.bin 2>/dev/null | awk '{print \$1}') | \${res}\"
+        exit \$rc
+      ) &
+      PIDS+=(\$!)
+    done
+    fail=0
+    for pid in \"\${PIDS[@]}\"; do wait \"\$pid\" || fail=\$((fail+1)); done
+    exit \$fail
+  "
+}
+
+solve_group "${NODES[0]}" "${CONFIGS[@]:0:6}" &
+PID0=$!
+solve_group "${NODES[1]}" "${CONFIGS[@]:6:5}" &
+PID1=$!
+fail=0
+wait "$PID0" || fail=$((fail + 1))
+wait "$PID1" || fail=$((fail + 1))
+t1=$(date +%s)
+echo "=== Stage 4 TPID batch complete in $((t1 - t0))s (node_failures=${fail}) ==="
+exit "$fail"
