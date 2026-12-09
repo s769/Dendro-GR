@@ -10,7 +10,8 @@ set -euo pipefail
 
 source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
 export MPICH_GPU_SUPPORT_ENABLED=1
-export MPICH_GPU_IPC_CACHE_MAX_SIZE=5
+# NOTE: Do NOT set MPICH_GPU_IPC_CACHE_MAX_SIZE=5 — values < 7 deadlock Cray MPICH GTL
+# (gtlt_hsa_query_request in MPIDI_CRAY_Common_lmt_progress) on 8-GCD Frontier nodes!
 export OMP_NUM_THREADS=7
 export DENDRO_GW_SHELL_ONLY=1
 export DENDRO_BH_TRACK_FREQ=1

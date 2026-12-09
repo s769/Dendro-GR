@@ -16,4 +16,4 @@ Three critical multi-GPU correctness bugs were discovered, root-caused, and veri
 
 ## PR 3 — `Dendro-GR` (Frontier Native HIP + GPU-Aware Cray MPICH Support)
 - **Branch:** `origin/frontier/port` (pushed `2026-12-08`, ready for PR against `horizon/gb200-campaign` or `main`).
-- Includes `WITH_HIP` on-the-fly hipify CMake support (`patches/dendrolib/frontier_hip_support.patch`), `env_build_frontier_hip.sh`, and `MPICH_GPU_IPC_CACHE_MAX_SIZE=5` recommendation for 4+ node Cray MPICH GPU-aware runs.
+- Includes `WITH_HIP` on-the-fly hipify CMake support (`patches/dendrolib/frontier_hip_support.patch`), `env_build_frontier_hip.sh`, and default Cray MPICH GPU-aware IPC settings (`MPICH_GPU_SUPPORT_ENABLED=1`; warning: do NOT cap `MPICH_GPU_IPC_CACHE_MAX_SIZE=5`, which deadlocks `gtlt_hsa_query_request` on 8-GCD nodes).
