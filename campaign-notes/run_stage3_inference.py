@@ -90,9 +90,14 @@ def eval_1d_benchmark(name, cases, anchor_sets, held_out_idx, deg=3, mass=100.0,
     for c in avail:
         uf, zf, _ = s2.load_mode(c["fine"], 2, 2, 0)
         uc, zc, _ = s2.load_mode(c["coarse"], 2, 2, 0)
-        mk_post = uf >= u0
-        u_pk = uf[mk_post][int(np.argmax(np.abs(zf[mk_post])))] if np.any(mk_post) else uf[-1]
-        u_ends.append(min(uf[-1] - 1.0, uc[-1] - 1.0, u_pk + 25.0 if u_pk < uf[-1] - 30.0 else uf[-1] - 1.0))
+        mk_post = uf >= max(u0, 80.0)
+        if np.any(mk_post):
+            ip = int(np.argmax(np.abs(zf[mk_post])))
+            u_pk, z_pk = uf[mk_post][ip], abs(zf[mk_post][ip])
+        else:
+            u_pk, z_pk = uf[-1], 0.0
+        is_merged = (z_pk > 2.0e-4) and (u_pk < uf[-1] - 30.0)
+        u_ends.append(min(uf[-1] - 1.0, uc[-1] - 1.0, u_pk + 25.0 if is_merged else uf[-1] - 1.0))
     u1 = min(u_ends)
     if u1 <= u0 + 35.0:
         print(f"  [SKIP] overlap u1={u1:.1f} too short (waiting for fine runs to pass u>{u0+35:.0f}).")

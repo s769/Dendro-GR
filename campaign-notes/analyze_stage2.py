@@ -48,8 +48,13 @@ def _parse_gw_lines(lines, ridx, areal=False):
         z.append(complex(float(mm[ridx][0]), float(mm[ridx][1])))
     t = np.array(t)
     z = np.array(z)
-    t, idx = np.unique(t, return_index=True)
-    z = z[idx]
+    # Keep LAST occurrence of any duplicate timestamp (from clean checkpoint resume,
+    # discarding any stale pre-crash rows from an aborted earlier job).
+    _, rev_idx = np.unique(t[::-1], return_index=True)
+    idx = (len(t) - 1 - rev_idx)
+    order = np.argsort(t[idx])
+    idx = idx[order]
+    t, z = t[idx], z[idx]
     r = RAD[ridx]
     if areal:
         M = 1.0
@@ -86,8 +91,12 @@ def estimate_eccentricity(name):
         arr = np.loadtxt(p.read_text().splitlines()[1:])
         if arr.ndim < 2 or len(arr) < 20:
             return np.nan
-        t, idx = np.unique(arr[:, 1], return_index=True)
+        t_raw = arr[:, 1]
+        _, rev_idx = np.unique(t_raw[::-1], return_index=True)
+        idx = len(t_raw) - 1 - rev_idx
+        idx = idx[np.argsort(t_raw[idx])]
         arr = arr[idx]
+        t = arr[:, 1]
         r = np.linalg.norm(arr[:, 2:5] - arr[:, 5:8], axis=1)
         m = (t >= 40.0) & (t <= min(t[-1], 200.0)) & (r > 2.0)
         if np.sum(m) < 20:
@@ -123,8 +132,12 @@ def load_bh_sep(name):
     else:
         txt = (S2_RUNS / name / "dat/dgr_BHLocations.dat").read_text().splitlines()
     arr = np.loadtxt(txt[1:])
-    t, idx = np.unique(arr[:, 1], return_index=True)
+    t_raw = arr[:, 1]
+    _, rev_idx = np.unique(t_raw[::-1], return_index=True)
+    idx = len(t_raw) - 1 - rev_idx
+    idx = idx[np.argsort(t_raw[idx])]
     arr = arr[idx]
+    t = arr[:, 1]
     dr = np.linalg.norm(arr[:, 2:5] - arr[:, 5:8], axis=1)
     return t, dr
 
@@ -383,11 +396,16 @@ def eval_pair_h1(label, coarse, fine, q, lev_small, modes=((2, 2), (3, 3), (4, 4
         return None
     uc, zc, _ = load_mode(coarse, 2, 2, 0)
     uf, zf, _ = load_mode(fine, 2, 2, 0)
-    # Find physical peak ONLY after junk radiation (u >= u0)
-    mk_post = uf >= u0
-    u_pk = uf[mk_post][int(np.argmax(np.abs(zf[mk_post])))] if np.any(mk_post) else uf[-1]
-    # If binary merged (peak well before end), stop at u_pk+25; otherwise use full inspiral window
-    u1 = min(uf[-1] - 1.0, uc[-1] - 1.0, u_pk + 25.0 if u_pk < uf[-1] - 30.0 else uf[-1] - 1.0)
+    # Find physical merger peak ONLY after junk radiation (u >= 80) and only if true merger amplitude (>2e-4)
+    mk_post = uf >= max(u0, 80.0)
+    if np.any(mk_post):
+        ip = int(np.argmax(np.abs(zf[mk_post])))
+        u_pk = uf[mk_post][ip]
+        z_pk = abs(zf[mk_post][ip])
+    else:
+        u_pk, z_pk = uf[-1], 0.0
+    is_merged = (z_pk > 2.0e-4) and (u_pk < uf[-1] - 30.0)
+    u1 = min(uf[-1] - 1.0, uc[-1] - 1.0, u_pk + 25.0 if is_merged else uf[-1] - 1.0)
     if u1 <= u0 + 35.0:
         print(f"  [SKIP] {label}: overlap u1={u1:.1f} too short")
         return None
