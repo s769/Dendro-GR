@@ -21,6 +21,18 @@ submit_case() {
   local ls="$8" lb="$9" r1="${10}" r2="${11}" tend="${12}"
   local nodes="${13}" np="${14}" ckpt="${15}" chains="${16}"
   local d="${S4}/runs/${cname}"
+  if [[ -f "$d/DONE" ]]; then
+    echo "  [DONE] ${cname}"
+    return 0
+  fi
+  if squeue -u "$USER" -h -o "%j" | grep -qx "s4_${cname}"; then
+    echo "  [ACTIVE] ${cname} already in Slurm queue"
+    return 0
+  fi
+  if [[ ! -f "${tproot}/${tptag}/tp_${tptag}_tpid_sol.bin" ]] || ! grep -q 'Bare masses:' "${tproot}/${tptag}/tpid.log" 2>/dev/null; then
+    echo "  [WAIT-TPID] ${cname} waiting for ${tproot}/${tptag}"
+    return 0
+  fi
   mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
   if [[ ! -f "$d/local.par.toml" ]]; then
     python3 "$GEN" --out "$d/local.par.toml" --q "$q" --sep "$sep" --chi1 "$c1" --chi2 "$c2" \
@@ -29,10 +41,6 @@ submit_case() {
       --remesh-freq 50 --checkpt-freq "$ckpt"
   fi
   ln -sf "${tproot}/${tptag}/tp_${tptag}_tpid_sol.bin" "${d}/tp_${tptag}_tpid_sol.bin"
-  if [[ -f "$d/DONE" ]]; then
-    echo "  [DONE] ${cname}"
-    return 0
-  fi
 
   local prev_jid=""
   local exp_base="ALL,CASE_DIR=${d},NODES=${nodes},NP=${np}"
