@@ -47,7 +47,11 @@ def load_mode_s4(name, l, m, ridx=0, areal=False):
     if not f.exists():
         return None, None
     res = s2._parse_gw_lines(f.read_text().splitlines(), ridx, areal=areal)
-    return res[0], res[1]
+    u, z = res[0], res[1]
+    if u is None:
+        return None, None
+    ok = np.isfinite(u) & np.isfinite(z.real) & np.isfinite(z.imag) & (np.abs(z) < 1.0)
+    return u[ok], z[ok]
 
 
 def load_bh_sep_s4(name):
@@ -287,7 +291,11 @@ def eval_imr_family(family_name, items, lev_small_coarse, hold_indices=(1, 2), d
         if d["upk_c"] is None or d["upk_f"] is None:
             print(f"{d['theta']:+6.2f} {dx1_m1:7.4f} {d['tm_f']:7.1f}  [NO MERGER PEAK YET: uc_end={d['uc'][-1]:.1f}, uf_end={d['uf'][-1]:.1f}]")
             continue
-        u_end = min(d["uc"][-1] - 1.5, d["uf"][-1] - 1.5, max(d["upk_c"], d["upk_f"]) + 50.0)
+        u_end = min(
+            d["uc"][-1] - max(0.0, d["upk_c"] - d["upk_f"]) - 2.0,
+            d["uf"][-1] - 1.5,
+            d["upk_f"] + 50.0,
+        )
         ug = np.arange(60.0, u_end, dt)
         zfg = s2.resample_ap(d["uf"], d["zf"], ug)
         zcg = s2.resample_ap(d["uc"], d["zc"], ug)
@@ -453,8 +461,8 @@ def eval_imr_family(family_name, items, lev_small_coarse, hold_indices=(1, 2), d
         lp_coarse = np.array([s3.log_like_marg_t_phi_d(h_data, s2.to_strain(A_co[g] * np.exp(1j * P_co[g]), dt, f0_inj), dt, 30.0, 100.0)[0] for g in range(len(theta_grid))])
 
         def show_row(lbl, lp):
-            mu, sd, sb, kl, js = s3.posterior_metrics(theta_grid, lp, lp_oracle, thetas[hold_idx])
-            print(f"  {lbl:34s} | {mu:+8.4f} +/- {sd:6.4f} | bias={sb:+6.2f}s | D_KL={kl:9.3e} | JS={js:9.3e}")
+            pm = s3.posterior_metrics(theta_grid, lp, lp_oracle, thetas[hold_idx])
+            print(f"  {lbl:34s} | {pm['mu']:+8.4f} +/- {pm['std']:6.4f} | bias={pm['std_bias']:+6.2f}s | D_KL={pm['kl']:9.3e} | JS={pm['js']:9.3e}")
 
         show_row("Oracle fine (4f peak-aligned)", lp_oracle)
         show_row("Coarse-only (0f)", lp_coarse)
