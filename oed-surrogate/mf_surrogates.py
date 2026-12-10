@@ -74,7 +74,7 @@ class FineOnlyGP:
 
     def fit(self, X_f, Y_f):
         self.mu_x = X_f.mean(0, keepdims=True)
-        self.sd_x = X_f.std(0, keepdims=True) + 1e-6
+        self.sd_x = np.maximum(X_f.std(0, keepdims=True), 0.15)
         self.Xf_n = (X_f - self.mu_x) / self.sd_x
         self.Yf = Y_f.copy()
         n = len(X_f)
@@ -154,7 +154,7 @@ class MFCoKrigingGP:
     def fit(self, X_c, Y_c, X_f, Y_f):
         X_all = np.vstack([X_c, X_f]) if len(X_f) else X_c
         self.mu_x = X_all.mean(0, keepdims=True)
-        self.sd_x = X_all.std(0, keepdims=True) + 1e-6
+        self.sd_x = np.maximum(X_all.std(0, keepdims=True), 0.15)
         self.Xc_n = (X_c - self.mu_x) / self.sd_x
         self.Xf_n = (X_f - self.mu_x) / self.sd_x
         self.Yc = Y_c.copy()
@@ -400,7 +400,7 @@ class MFWaveFormerEnsemble:
         X_all = np.vstack([X_c, X_f]) if (len(X_c) and len(X_f)) else (X_f if len(X_f) else X_c)
         if not (warm_start and len(self.models) == self.n_ens):
             self.mu_x = X_all.mean(0, keepdims=True)
-            self.sd_x = X_all.std(0, keepdims=True) + 1e-6
+            self.sd_x = np.maximum(X_all.std(0, keepdims=True), 0.15)
 
         Xc_n = (X_c - self.mu_x) / self.sd_x if len(X_c) else np.zeros((0, X_all.shape[1]))
         Xf_n = (X_f - self.mu_x) / self.sd_x if len(X_f) else np.zeros((0, X_all.shape[1]))
