@@ -1,0 +1,73 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dgr_s5_tpid
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/stage5/tpid-%j.out
+#SBATCH -t 0:30:00
+#SBATCH -p batch
+#SBATCH -N 1
+
+set -euo pipefail
+
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+ulimit -c 0 2>/dev/null || true
+
+S5ROOT="${DENDRO_RUNS}/stage5"
+TPDIR="${S5ROOT}/tpid"
+mkdir -p "$TPDIR" "${S5ROOT}/runs" "${S5ROOT}/logs"
+
+echo "=== Stage 5 TPID Batch Solve (6 configs: 3 Eccentric + 3 Precessing at q=2, D=6.5 M) (job ${SLURM_JOB_ID}) ==="
+echo "Nodes: ${SLURM_JOB_NODELIST}  Date: $(date)"
+
+TPID_BIN="${DENDRO_BUILD}/BSSN_GR/tpid"
+GEN_PY="${DENDRO_ROOT}/campaign-notes/make_stage2_par.py"
+
+# tag:q:sep:chi1:chi2:theta_deg:pt_scale:nA,nB,nPhi
+CONFIGS=(
+  "d65_q2_e04:2.00:6.5:0.0:0.0:0:0.96:80,94,12"
+  "d65_q2_e08:2.00:6.5:0.0:0.0:0:0.92:80,94,12"
+  "d65_q2_e12:2.00:6.5:0.0:0.0:0:0.88:80,94,12"
+  "d65_q2_p045:2.00:6.5:0.6:0.6:45:1.00:80,94,12"
+  "d65_q2_p090:2.00:6.5:0.6:0.6:90:1.00:80,94,12"
+  "d65_q2_p135:2.00:6.5:0.6:0.6:135:1.00:80,94,12"
+)
+
+for spec in "${CONFIGS[@]}"; do
+  IFS=: read -r tag q sep c1 c2 th pts tn <<< "$spec"
+  d="${TPDIR}/${tag}"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  EXTRA=()
+  if [[ "$th" != "0" ]]; then EXTRA+=(--spin-theta-deg "$th"); fi
+  python3 "$GEN_PY" --out "$d/tpid.par.toml" --q "$q" --sep "$sep" --chi1 "$c1" --chi2 "$c2" \
+    --pt-scale "$pts" "${EXTRA[@]}" \
+    --lev-small 15 --lev-big 14 --tend 1.0 --tpid-prefix "tp_${tag}" --tpid-n "$tn"
+done
+
+echo ""
+echo "=== Solving all 6 TPIDs in parallel on 1 node (9 OpenMP threads each) ==="
+t0=$(date +%s)
+srun -N 1 -n 1 -c 56 --gpus=0 bash -lc "
+  source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh >/dev/null
+  PIDS=()
+  for spec in ${CONFIGS[*]}; do
+    tag=\${spec%%:*}
+    d='${TPDIR}/'\${tag}
+    if [[ -f \"\${d}/tp_\${tag}_tpid_sol.bin\" ]] && grep -q 'Bare masses:' \"\${d}/tpid.log\" 2>/dev/null; then
+      echo \"  [skip] \${tag} already solved\"
+      continue
+    fi
+    (
+      cd \"\$d\"
+      env OMP_NUM_THREADS=9 TP_OMP_THREADS=9 '${TPID_BIN}' tpid.par.toml 9 > tpid.log 2>&1
+      rc=\$?
+      res=\$(grep -E 'Bare masses:|ADM mass' tpid.log | tail -n 3 | tr '\n' ' ')
+      echo \"  [done] \${tag} rc=\${rc} size=\$(du -h tp_\${tag}_tpid_sol.bin 2>/dev/null | awk '{print \$1}') | \${res}\"
+      exit \$rc
+    ) &
+    PIDS+=(\$!)
+  done
+  fail=0
+  for pid in \"\${PIDS[@]}\"; do wait \"\$pid\" || fail=\$((fail+1)); done
+  exit \$fail
+"
+t1=$(date +%s)
+echo "=== Stage 5 TPID batch complete in $((t1 - t0))s ==="

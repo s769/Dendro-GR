@@ -101,32 +101,41 @@ def _adm_pt_pr(q, D, chi1, chi2):
     return P_r, P_t
 
 
-def _tm_pt_pr(q, D, chi1=0.0, chi2=0.0):
-    """Tichy & Marronetti (2011) Eqs. 20-21 / Kidder (1995) 2PN aligned-spin (P_r, P_t)."""
+def _tm_pt_pr(q, D, chi1=0.0, chi2=0.0, theta1=0.0, theta2=0.0):
+    """Tichy & Marronetti (2011) Eqs. 20-21 / Kidder (1995) 2PN spin-inclined (P_r, P_t).
+    Spins lie in the x-z plane at polar angles theta1, theta2 (rad) from +z;
+    for aligned spins with signed chi, theta=0 (chi>=0) or pi (chi<0) reproduces exact sign."""
     m1 = 1.0 / (1.0 + q)
     m2 = q / (1.0 + q)
     nu = m1 * m2
     gmd = 1.0 / D
+    # Convert signed (chi, theta) to magnitude + unit vector in x-z plane
+    s1_mag, s2_mag = abs(chi1), abs(chi2)
+    th1 = theta1 if chi1 >= 0.0 else (np.pi - theta1)
+    th2 = theta2 if chi2 >= 0.0 else (np.pi - theta2)
+    c1, c2 = np.cos(th1), np.cos(th2)
+    s12_dot = np.sin(th1) * np.sin(th2) + c1 * c2
+    ss_fac = s12_dot - 3.0 * c1 * c2
     t0 = nu * np.sqrt(D) * (
         1.0
         + 2.0 * gmd
-        - 0.25 * (chi1 * (8.0 * m1 ** 2 + 7.0 * nu) + chi2 * (8.0 * m2 ** 2 + 7.0 * nu)) * (gmd ** 1.5)
-        + (0.5 * (5.0 - 9.0 * nu) + 1.5 * nu * chi1 * chi2) * (gmd ** 2)
+        - 0.25 * (s1_mag * c1 * (8.0 * m1 ** 2 + 7.0 * nu) + s2_mag * c2 * (8.0 * m2 ** 2 + 7.0 * nu)) * (gmd ** 1.5)
+        + (0.5 * (5.0 - 9.0 * nu) - 0.75 * nu * s1_mag * s2_mag * ss_fac) * (gmd ** 2)
     )
-    t1 = -0.25 * nu * np.sqrt(D) * chi1 * (4.0 * m1 ** 2 + nu) * (gmd ** 1.5)
-    t2 = -0.25 * nu * np.sqrt(D) * chi2 * (4.0 * m2 ** 2 + nu) * (gmd ** 1.5)
+    t1 = -0.25 * nu * np.sqrt(D) * s1_mag * c1 * (4.0 * m1 ** 2 + nu) * (gmd ** 1.5)
+    t2 = -0.25 * nu * np.sqrt(D) * s2_mag * c2 * (4.0 * m2 ** 2 + nu) * (gmd ** 1.5)
     pt = float((t0 + t1 + t2) / D)
     rdot = -(64.0 / 5.0) * nu * (gmd ** 3) * (
         1.0
         - ((1751.0 + 588.0 * nu) / 336.0) * gmd
-        - ((7.0 / 12.0) * (chi1 * (19.0 * m1 ** 2 + 15.0 * nu) + chi2 * (19.0 * m2 ** 2 + 15.0 * nu)) - 4.0 * np.pi) * (gmd ** 1.5)
-        - (5.0 / 48.0) * nu * chi1 * chi2 * (59.0 - 173.0) * (gmd ** 2)
+        - ((7.0 / 12.0) * (s1_mag * c1 * (19.0 * m1 ** 2 + 15.0 * nu) + s2_mag * c2 * (19.0 * m2 ** 2 + 15.0 * nu)) - 4.0 * np.pi) * (gmd ** 1.5)
+        - (5.0 / 48.0) * nu * s1_mag * s2_mag * (59.0 * s12_dot - 173.0 * c1 * c2) * (gmd ** 2)
     )
     pr = float(nu * rdot)
     return pr, pt
 
 
-def qc_params(q, chi1=0.0, chi2=0.0, D=8.0):
+def qc_params(q, chi1=0.0, chi2=0.0, D=8.0, theta1=0.0, theta2=0.0, pt_scale=1.0):
     m1 = 1.0 / (1.0 + q)
     m2 = q / (1.0 + q)
     nu = m1 * m2
@@ -134,7 +143,7 @@ def qc_params(q, chi1=0.0, chi2=0.0, D=8.0):
     P_t_ref8 = nu * float(np.polyval(_C_PT, nu))
     P_r_ref8 = (nu ** 2) * float(np.polyval(_C_PR, nu))
     off_x = 0.0 if abs(dm) < 1e-12 else 0.5 * D * dm * float(np.polyval(_C_OFF, nu))
-    if abs(D - 8.0) < 1e-9:
+    if abs(D - 8.0) < 1e-9 and abs(theta1) < 1e-12 and abs(theta2) < 1e-12:
         if abs(chi1) > 0 or abs(chi2) > 0:
             pr_s, pt_s = _adm_pt_pr(q, D, chi1, chi2)
             pr_0, pt_0 = _adm_pt_pr(q, D, 0.0, 0.0)
@@ -145,9 +154,10 @@ def qc_params(q, chi1=0.0, chi2=0.0, D=8.0):
     else:
         # Calibrate Tichy-Marronetti 2PN (P_r, P_t) continuously to exact D=8.0 shipped pars
         pr8_tm, pt8_tm = _tm_pt_pr(q, 8.0, 0.0, 0.0)
-        prD_tm, ptD_tm = _tm_pt_pr(q, D, chi1, chi2)
+        prD_tm, ptD_tm = _tm_pt_pr(q, D, chi1, chi2, theta1=theta1, theta2=theta2)
         P_t = ptD_tm * (P_t_ref8 / pt8_tm)
         P_r = prD_tm * (P_r_ref8 / pr8_tm)
+    P_t *= float(pt_scale)
     return m1, m2, off_x, P_r, P_t
 
 
@@ -181,8 +191,11 @@ def write_par(
     sep=8.0,
     amr_r1_override=None,
     amr_r2_override=None,
+    spin_theta_deg=None,
+    pt_scale=1.0,
 ):
-    m1, m2, off_x, pr, pt = qc_params(q, chi1, chi2, D=sep)
+    th_rad = 0.0 if spin_theta_deg is None else float(np.deg2rad(spin_theta_deg))
+    m1, m2, off_x, pr, pt = qc_params(q, chi1, chi2, D=sep, theta1=th_rad, theta2=th_rad, pt_scale=pt_scale)
     # CRITICAL (grUtils.cpp:179-188): when TPID_GIVE_BARE_MASS=1, grUtils overwrites
     # TPID::par_m_plus/minus with BSSN_BH{1,2}.MASS (ADM masses!), ignoring TPID_TARGET_M_*.
     # When TPID_GIVE_BARE_MASS=0, grUtils sets TPID::par_m_plus/minus = TPID_TARGET_M_PLUS/MINUS,
@@ -208,11 +221,11 @@ def write_par(
     b = 0.5 * sep
     x1 = off_x + b
     x2 = off_x - b
-    # Dimensionful spin S_z = m^2 * chi; encode sign via SPIN_THETA (0 for >=0, pi for <0)
+    # Dimensionful spin S = m^2 * |chi|; polar angle SPIN_THETA from +z in x-z plane
     s1 = m1 * m1 * abs(chi1)
-    th1 = 0.0 if chi1 >= 0.0 else float(np.pi)
+    th1 = (0.0 if chi1 >= 0.0 else float(np.pi)) if spin_theta_deg is None else th_rad
     s2 = m2 * m2 * abs(chi2)
-    th2 = 0.0 if chi2 >= 0.0 else float(np.pi)
+    th2 = (0.0 if chi2 >= 0.0 else float(np.pi)) if spin_theta_deg is None else th_rad
 
     max_lev = max(lev_small, lev_big)
     # Constant GW sampling interval dT ~ 0.5208 M matching Horizon run_resstudy2.sh (32/64/128/256 at caps 13/14/15/16)
@@ -291,12 +304,15 @@ def main():
     ap.add_argument("--sep", type=float, default=8.0, help="Initial coordinate separation D = 2*TPID_PAR_B (default 8.0)")
     ap.add_argument("--amr-r1", type=float, default=None, help="Override BSSN_BH1_AMR_R and CONSTRAINT_R")
     ap.add_argument("--amr-r2", type=float, default=None, help="Override BSSN_BH2_AMR_R and CONSTRAINT_R")
+    ap.add_argument("--spin-theta-deg", type=float, default=None, help="Polar tilt angle from +z (deg) for both spins (precessing)")
+    ap.add_argument("--pt-scale", type=float, default=1.0, help="Multiply tangential momentum P_t by this factor (<1 induces eccentricity)")
     a = ap.parse_args()
     tn = tuple(int(x) for x in a.tpid_n.split(","))
     write_par(
         a.out, a.q, a.chi1, a.chi2, a.lev_small, a.lev_big, a.tend,
         a.tpid_prefix, a.remesh_freq, a.checkpt_freq, tn, tpid_dir=a.tpid_dir,
         sep=a.sep, amr_r1_override=a.amr_r1, amr_r2_override=a.amr_r2,
+        spin_theta_deg=a.spin_theta_deg, pt_scale=a.pt_scale,
     )
 
 
