@@ -1,0 +1,65 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dgr_q8q12_tpid
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/oed_highq_probe/tpid-%j.out
+#SBATCH -t 0:30:00
+#SBATCH -p batch
+#SBATCH -N 1
+
+set -euo pipefail
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+ulimit -c 0 2>/dev/null || true
+
+PROOT="${DENDRO_RUNS}/oed_highq_probe"
+TPDIR="${PROOT}/tpid"
+mkdir -p "$TPDIR" "${PROOT}/runs" "${PROOT}/logs"
+
+echo "=== High-q (q=8 & q=12) Eccentric TPID Solve (job ${SLURM_JOB_ID}) ==="
+echo "Nodes: ${SLURM_JOB_NODELIST}  Date: $(date)"
+
+TPID_BIN="${DENDRO_BUILD}/BSSN_GR/tpid"
+GEN_PY="${DENDRO_ROOT}/oed-surrogate/make_highq_par.py"
+
+# tag:q:sep:pt_scale:tpid_n
+CONFIGS=(
+  "d80_q8_e15:8.00:8.0:0.92:96,112,12"
+  "d80_q12_e14:12.00:8.0:0.93:116,128,12"
+)
+
+for spec in "${CONFIGS[@]}"; do
+  IFS=: read -r tag q sep pts tn <<< "$spec"
+  d="${TPDIR}/${tag}"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  /ccs/proj/geo165/srvenkat/envs/frontier/h5torch/bin/python3 "$GEN_PY" \
+    --out "$d/tpid.par.toml" --q "$q" --sep "$sep" --pt-scale "$pts" \
+    --lev-small 16 --lev-big 14 --tend 1.0 --tpid-prefix "tp_${tag}" --tpid-n "$tn"
+done
+
+echo "=== Solving q=8 and q=12 TPIDs in parallel on 1 Frontier node (28 threads each) ==="
+t0=$(date +%s)
+srun -N 1 -n 1 -c 56 --gpus=0 bash -lc "
+  source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh >/dev/null
+  PIDS=()
+  for spec in ${CONFIGS[*]}; do
+    tag=\${spec%%:*}
+    d='${TPDIR}/'\${tag}
+    if [[ -f \"\${d}/tp_\${tag}_tpid_sol.bin\" ]] && grep -q 'Bare masses:' \"\${d}/tpid.log\" 2>/dev/null; then
+      echo \"  [skip] \${tag} already solved\"
+      continue
+    fi
+    (
+      cd \"\$d\"
+      env OMP_NUM_THREADS=28 TP_OMP_THREADS=28 '${TPID_BIN}' tpid.par.toml 28 > tpid.log 2>&1
+      rc=\$?
+      res=\$(grep -E 'Bare masses:|ADM mass' tpid.log | tail -n 3 | tr '\n' ' ')
+      echo \"  [done] \${tag} rc=\${rc} size=\$(du -h tp_\${tag}_tpid_sol.bin 2>/dev/null | awk '{print \$1}') | \${res}\"
+      exit \$rc
+    ) &
+    PIDS+=(\$!)
+  done
+  fail=0
+  for pid in \"\${PIDS[@]}\"; do wait \"\$pid\" || fail=\$((fail+1)); done
+  exit \$fail
+"
+t1=$(date +%s)
+echo "=== High-q TPID batch complete in $((t1 - t0))s ==="
