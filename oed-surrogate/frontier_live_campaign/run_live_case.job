@@ -53,10 +53,59 @@ echo "=== Live OED Case: ${CASE_DIR} (job ${SLURM_JOB_ID}, N=${NODES}, np=${NP},
 echo "Nodes: ${SLURM_JOB_NODELIST}  Date: $(date)"
 
 t0=$(date +%s)
+MAX_OCTS="${MAX_OCTS:-$(( NODES <= 4 ? 450000 : 850000 ))}"
 set +e
 srun -N "$NODES" -n "$NP" -c 7 --gpus-per-task=1 --gpu-bind=closest \
-  "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "$LOG" 2>&1
+  "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "$LOG" 2>&1 &
+SRUN_PID=$!
+
+# Live zero-overhead physics & stability watchdog (checks every 45s -> aborts bad runs in <1 min!)
+(
+  sleep 45
+  while kill -0 "$SRUN_PID" 2>/dev/null; do
+    reason=""
+    if [[ -f "$LOG" ]]; then
+      if tail -n 120 "$LOG" | grep -qiE "metric determinent.*is negative|U_ALPHA.*(nan|inf)"; then
+        reason="negative_metric_or_NaN"
+      fi
+      if [[ -z "$reason" ]]; then
+        last_el=$(grep -oE "elements=[0-9]+" "$LOG" | tail -n 1 | cut -d= -f2)
+        if [[ -n "$last_el" ]] && (( last_el * NP > MAX_OCTS )); then
+          reason="octant_explosion(${last_el}*${NP}>${MAX_OCTS})"
+        fi
+      fi
+      if [[ -z "$reason" ]]; then
+        now=$(date +%s)
+        mtime=$(stat -c %Y "$LOG" 2>/dev/null || echo "$now")
+        if (( now - t0 > 180 && now - mtime > 600 )); then
+          reason="log_stalled_$((now - mtime))s"
+        fi
+      fi
+    fi
+    if [[ -z "$reason" && -f dat/dgr_BHLocations.dat ]]; then
+      bad_d=$(tail -n 1 dat/dgr_BHLocations.dat | awk 'NF>=8 && $1 ~ /^[0-9]+$/ {d=sqrt(($3-$6)^2+($4-$7)^2+($5-$8)^2); if (d > 10.2) printf "%.2f", d}')
+      if [[ -n "$bad_d" ]]; then
+        reason="unbound_orbit_D=${bad_d}M"
+      fi
+    fi
+    if [[ -n "$reason" ]]; then
+      echo "job=${SLURM_JOB_ID} watchdog=${reason} at $(date -Is)" > FAILED
+      echo "=== [WATCHDOG ABORT] ${CASE_DIR}: ${reason} (killing srun pid ${SRUN_PID}) ==="
+      kill -TERM "$SRUN_PID" 2>/dev/null || true
+      sleep 5
+      kill -KILL "$SRUN_PID" 2>/dev/null || true
+      exit 0
+    fi
+    sleep 45
+  done
+) &
+WD_PID=$!
+trap 'kill "$WD_PID" 2>/dev/null || true' EXIT
+
+wait "$SRUN_PID"
 rc=$?
+kill "$WD_PID" 2>/dev/null || true
+wait "$WD_PID" 2>/dev/null || true
 set -e
 t1=$(date +%s)
 

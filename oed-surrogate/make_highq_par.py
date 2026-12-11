@@ -57,6 +57,7 @@ def main():
         tpid_dir=a.tpid_dir, sep=a.sep, pt_scale=a.pt_scale,
     )
     # Apply explicit coarse/fine wavelet tolerances matching published q=12 lo/hi!
+    # Keep proven Frontier HIP GPU settings: BSSN_ASYNC_COMM_K=1 and BSSN_AMR_R_RATIO=1.618!
     p = Path(a.out)
     txt = p.read_text()
     txt = m2.sub_key(txt, "BSSN_GW_REFINE_WTOL", m2.fmt_f(a.gw_wtol))
