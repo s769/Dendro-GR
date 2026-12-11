@@ -1,0 +1,88 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dgr_w1_tpid
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/oed_live_frontier_q6_12/logs/tpid-%j.out
+#SBATCH -t 0:45:00
+#SBATCH -p batch
+#SBATCH -N 5
+
+set -euo pipefail
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+ulimit -c 0 2>/dev/null || true
+
+PROOT="/lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/oed_live_frontier_q6_12"
+TPDIR="${PROOT}/tpid"
+mkdir -p "$TPDIR" "${PROOT}/runs" "${PROOT}/logs"
+
+echo "=== Live Frontier q=6..12 OED Campaign — Wave 1 TPID Solve (job ${SLURM_JOB_ID}) ==="
+echo "Nodes: ${SLURM_JOB_NODELIST}  Date: $(date)"
+
+TPID_BIN="${DENDRO_BUILD}/BSSN_GR/tpid"
+GEN_PY="/ccs/home/srvenkat/Dendro-GR/oed-surrogate/make_highq_par.py"
+PY="/ccs/proj/geo165/srvenkat/envs/frontier/h5torch/bin/python3"
+
+# 10 distinct initial-data configurations (2 held-out fine targets + 8 space-filling seeds across q=6..12!)
+# Format: tag:q:sep:chi1:chi2:pt_scale:tpid_n  (Note: BH1=small mass m1, BH2=big mass m2 -> chi2 is primary spin!)
+CONFIGS=(
+  "tgt_q10_e26:10.00:8.0:0.0:+0.20:0.86:116,128,12"
+  "tgt_q12_e16:12.00:8.0:0.0:0.00:0.92:116,128,12"
+  "c01_q6_e12_s0:6.00:8.0:0.0:0.00:0.94:96,112,12"
+  "c02_q6_e28_sm2:6.00:8.0:0.0:-0.20:0.85:96,112,12"
+  "c03_q75_e20_sp2:7.50:8.0:0.0:+0.20:0.90:96,112,12"
+  "c04_q85_e10_sm3:8.50:8.0:0.0:-0.30:0.95:96,112,12"
+  "c05_q9_e28_s0:9.00:8.0:0.0:0.00:0.85:96,112,12"
+  "c06_q105_e18_sp3:10.50:8.0:0.0:+0.30:0.91:116,128,12"
+  "c07_q115_e24_sm1:11.50:8.0:0.0:-0.15:0.87:116,128,12"
+  "c08_q12_e12_sp1:12.00:8.0:0.0:+0.10:0.94:116,128,12"
+)
+
+for spec in "${CONFIGS[@]}"; do
+  IFS=: read -r tag q sep c1 c2 pts tn <<< "$spec"
+  d="${TPDIR}/${tag}"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  "$PY" "$GEN_PY" \
+    --out "$d/tpid.par.toml" --q "$q" --sep "$sep" --chi1 "$c1" --chi2 "$c2" --pt-scale "$pts" \
+    --lev-small 16 --lev-big 14 --tend 1.0 --tpid-prefix "tp_${tag}" --tpid-n "$tn"
+done
+
+# Run 5 node-level srun steps (1 per Frontier node, matching proven job 6145832!), each running 2 TPIDs x 28 threads!
+t0=$(date +%s)
+PIDS=()
+for pair in 0 2 4 6 8; do
+  specA="${CONFIGS[$pair]}"
+  specB="${CONFIGS[$((pair + 1))]}"
+  tagA="${specA%%:*}"
+  tagB="${specB%%:*}"
+  srun --exact -N 1 -n 1 -c 56 --gpus=0 bash -lc "
+    source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh >/dev/null
+    run_one() {
+      local tag=\"\$1\"
+      local d='${TPDIR}/'\${tag}
+      if [[ -f \"\${d}/tp_\${tag}_tpid_sol.bin\" ]] && grep -q 'Bare masses:' \"\${d}/tpid.log\" 2>/dev/null; then
+        echo \"  [skip] \${tag} already solved\"
+        return 0
+      fi
+      cd \"\$d\"
+      env OMP_NUM_THREADS=28 TP_OMP_THREADS=28 '${TPID_BIN}' tpid.par.toml 28 > tpid.log 2>&1
+      local rc=\$?
+      local res=\$(grep -E 'Bare masses:|ADM mass' tpid.log | tail -n 3 | tr '\n' ' ')
+      echo \"  [done] \${tag} rc=\${rc} size=\$(du -h tp_\${tag}_tpid_sol.bin 2>/dev/null | awk '{print \$1}') | \${res}\"
+      return \$rc
+    }
+    run_one '${tagA}' & p1=\$!
+    run_one '${tagB}' & p2=\$!
+    f=0
+    wait \$p1 || f=\$((f+1))
+    wait \$p2 || f=\$((f+1))
+    exit \$f
+  " &
+  PIDS+=($!)
+done
+
+fail=0
+for pid in "${PIDS[@]}"; do
+  wait "$pid" || fail=$((fail + 1))
+done
+t1=$(date +%s)
+echo "=== Wave 1 TPID batch finished in $((t1 - t0))s (failures=${fail}) ==="
+exit "$fail"

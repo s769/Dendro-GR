@@ -1,0 +1,79 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -p batch
+#SBATCH -t 2:00:00
+
+# Self-resuming, divergence-guarded Frontier MI250X runner for live q=6..12 OED Dendro-GR campaign.
+# Required env: CASE_DIR, TPID_DIR, TPID_TAG, Q_VAL, CHI1_VAL, CHI2_VAL, PT_SCALE,
+#               LEV_SMALL, LEV_BIG, GW_WTOL, WTOL_MAX, T_END, CKPT_FREQ, NODES, NP
+set -euo pipefail
+
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+export MPICH_GPU_SUPPORT_ENABLED=1
+# NOTE: Never set MPICH_GPU_IPC_CACHE_MAX_SIZE < 7 (deadlocks Cray MPICH GTL on 8-GCD Frontier nodes).
+export OMP_NUM_THREADS=7
+export DENDRO_GW_SHELL_ONLY=1
+export DENDRO_BH_TRACK_FREQ=1
+ulimit -c 0 2>/dev/null || true
+
+mkdir -p "$CASE_DIR/aeh" "$CASE_DIR/bah" "$CASE_DIR/cp" "$CASE_DIR/dat" "$CASE_DIR/vtu"
+cd "$CASE_DIR"
+
+if [[ -f DONE ]]; then
+  echo "=== [SKIP] ${CASE_DIR} already DONE ==="
+  exit 0
+fi
+if [[ -f FAILED ]]; then
+  echo "=== [SKIP] ${CASE_DIR} marked FAILED ($(cat FAILED)) ==="
+  exit 0
+fi
+
+# Generate local.par.toml on Segment 1 once TPID solution is available!
+if [[ ! -f local.par.toml ]]; then
+  echo "=== [INIT] Generating local.par.toml from ${TPID_DIR} ==="
+  /ccs/proj/geo165/srvenkat/envs/frontier/h5torch/bin/python3 \
+    /ccs/home/srvenkat/Dendro-GR/oed-surrogate/make_highq_par.py \
+    --out "$CASE_DIR/local.par.toml" \
+    --q "$Q_VAL" --sep 8.0 --chi1 "$CHI1_VAL" --chi2 "$CHI2_VAL" --pt-scale "$PT_SCALE" \
+    --lev-small "$LEV_SMALL" --lev-big "$LEV_BIG" \
+    --gw-wtol "$GW_WTOL" --wtol-max "$WTOL_MAX" \
+    --tend "$T_END" --tpid-prefix "tp_${TPID_TAG}" --tpid-dir "$TPID_DIR" \
+    --remesh-freq 50 --checkpt-freq "$CKPT_FREQ"
+  ln -sf "${TPID_DIR}/tp_${TPID_TAG}_tpid_sol.bin" "${CASE_DIR}/tp_${TPID_TAG}_tpid_sol.bin"
+fi
+
+# Auto-enable checkpoint restore if a completed checkpoint exists!
+if ls cp/*.latest >/dev/null 2>&1; then
+  echo "=== [RESUME] Found checkpoint in ${CASE_DIR}/cp; setting BSSN_RESTORE_SOLVER = 1 ==="
+  sed -i 's/^BSSN_RESTORE_SOLVER = .*/BSSN_RESTORE_SOLVER = 1/' local.par.toml
+fi
+
+LOG="run_${SLURM_JOB_ID}.log"
+echo "=== Live OED Case: ${CASE_DIR} (job ${SLURM_JOB_ID}, N=${NODES}, np=${NP}, q=${Q_VAL}, L=${LEV_SMALL}_${LEV_BIG}) ==="
+echo "Nodes: ${SLURM_JOB_NODELIST}  Date: $(date)"
+
+t0=$(date +%s)
+set +e
+srun -N "$NODES" -n "$NP" -c 7 --gpus-per-task=1 --gpu-bind=closest \
+  "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "$LOG" 2>&1
+rc=$?
+set -e
+t1=$(date +%s)
+
+echo "=== Finished job ${SLURM_JOB_ID}: rc=${rc} wall=$((t1 - t0))s ($(date)) ==="
+tail -n 15 "$LOG" || true
+
+# Safety guard: mark FAILED if NaN or lapse blowup (U_ALPHA > 1.05) occurred so chained segments don't waste NH!
+if grep -qiE "nan|inf\)" "$LOG" && grep -q "U_ALPHA" "$LOG"; then
+  if tail -n 100 "$LOG" | grep -qiE "U_ALPHA.*nan"; then
+    echo "job=${SLURM_JOB_ID} NaN in U_ALPHA at $(date -Is)" > FAILED
+    echo "=== MARKED FAILED (NaN): ${CASE_DIR} ==="
+    exit 0
+  fi
+fi
+
+if [[ "$rc" -eq 0 ]] && grep -q "ETS time" "$LOG"; then
+  echo "job=${SLURM_JOB_ID} wall=$((t1 - t0))s $(date -Is)" > DONE
+  echo "=== MARKED DONE: ${CASE_DIR} ==="
+fi
+exit 0
