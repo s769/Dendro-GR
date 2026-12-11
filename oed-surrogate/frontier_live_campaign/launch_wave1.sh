@@ -57,24 +57,24 @@ submit_chain() {
 
 echo ""
 echo "=== Submitting Held-Out Real Frontier Fine Target Events (L17_15, 8N, 4x1h backfill-fast) ==="
-submit_chain "tgt_q10_e26"      "tgt_q10_e26"      10.00 0.0 +0.20 0.86 17 15 3.16e-5 5e-5 550 5000 8 64 1:00:00 4
-submit_chain "tgt_q12_e16"      "tgt_q12_e16"      12.00 0.0  0.00 0.92 17 15 3.16e-5 5e-5 700 5000 8 64 1:00:00 4
+submit_chain "tgt_q10_e26"      "tgt_q10_e26"      10.00 0.0 +0.20 0.86 17 15 3.16e-5 5e-5 550 2500 8 64 1:00:00 4
+submit_chain "tgt_q12_e16"      "tgt_q12_e16"      12.00 0.0  0.00 0.92 17 15 3.16e-5 5e-5 700 2500 8 64 1:00:00 4
 
 echo ""
 echo "=== Submitting Round-0 Space-Filling Coarse Seeds (L17_14, 2N, wtol=1e-4, 4x1h backfill-fast) ==="
-submit_chain "c01_q6_e12_s0"    "c01_q6_e12_s0"     6.00 0.0  0.00 0.94 17 14 1e-4    1e-4 480 5000 2 16 1:00:00 4
-submit_chain "c02_q6_e28_sm2"   "c02_q6_e28_sm2"    6.00 0.0 -0.20 0.85 17 14 1e-4    1e-4 420 5000 2 16 1:00:00 4
-submit_chain "c03_q75_e20_sp2"  "c03_q75_e20_sp2"   7.50 0.0 +0.20 0.90 17 14 1e-4    1e-4 520 5000 2 16 1:00:00 4
-submit_chain "c04_q85_e10_sm3"  "c04_q85_e10_sm3"   8.50 0.0 -0.30 0.95 17 14 1e-4    1e-4 580 5000 2 16 1:00:00 4
-submit_chain "c05_q9_e28_s0"    "c05_q9_e28_s0"     9.00 0.0  0.00 0.85 17 14 1e-4    1e-4 500 5000 2 16 1:00:00 4
-submit_chain "c06_q105_e18_sp3" "c06_q105_e18_sp3" 10.50 0.0 +0.30 0.91 17 14 1e-4    1e-4 660 5000 2 16 1:00:00 4
-submit_chain "c07_q115_e24_sm1" "c07_q115_e24_sm1" 11.50 0.0 -0.15 0.87 17 14 1e-4    1e-4 620 5000 2 16 1:00:00 4
-submit_chain "c08_q12_e12_sp1"  "c08_q12_e12_sp1"  12.00 0.0 +0.10 0.94 17 14 1e-4    1e-4 720 5000 2 16 1:00:00 4
+submit_chain "c01_q6_e12_s0"    "c01_q6_e12_s0"     6.00 0.0  0.00 0.94 17 14 1e-4    1e-4 480 2500 2 16 1:00:00 4
+submit_chain "c02_q6_e28_sm2"   "c02_q6_e28_sm2"    6.00 0.0 -0.20 0.85 17 14 1e-4    1e-4 420 2500 2 16 1:00:00 4
+submit_chain "c03_q75_e20_sp2"  "c03_q75_e20_sp2"   7.50 0.0 +0.20 0.90 17 14 1e-4    1e-4 520 2500 2 16 1:00:00 4
+submit_chain "c04_q85_e10_sm3"  "c04_q85_e10_sm3"   8.50 0.0 -0.30 0.95 17 14 1e-4    1e-4 580 2500 2 16 1:00:00 4
+submit_chain "c05_q9_e28_s0"    "c05_q9_e28_s0"     9.00 0.0  0.00 0.85 17 14 1e-4    1e-4 500 2500 2 16 1:00:00 4
+submit_chain "c06_q105_e18_sp3" "c06_q105_e18_sp3" 10.50 0.0 +0.30 0.91 17 14 1e-4    1e-4 660 2500 2 16 1:00:00 4
+submit_chain "c07_q115_e24_sm1" "c07_q115_e24_sm1" 11.50 0.0 -0.15 0.87 17 14 1e-4    1e-4 620 2500 2 16 1:00:00 4
+submit_chain "c08_q12_e12_sp1"  "c08_q12_e12_sp1"  12.00 0.0 +0.10 0.94 17 14 1e-4    1e-4 720 2500 2 16 1:00:00 4
 
 echo ""
 echo "=== Submitting Round-0 Nested Fine Seeds (L17_15, 8N, 4x1h backfill-fast) ==="
-submit_chain "f01_q6_e12_s0"    "c01_q6_e12_s0"     6.00 0.0  0.00 0.94 17 15 3.16e-5 5e-5 480 5000 8 64 1:00:00 4
-submit_chain "f05_q9_e28_s0"    "c05_q9_e28_s0"     9.00 0.0  0.00 0.85 17 15 3.16e-5 5e-5 500 5000 8 64 1:00:00 4
+submit_chain "f01_q6_e12_s0"    "c01_q6_e12_s0"     6.00 0.0  0.00 0.94 17 15 3.16e-5 5e-5 480 2500 8 64 1:00:00 4
+submit_chain "f05_q9_e28_s0"    "c05_q9_e28_s0"     9.00 0.0  0.00 0.85 17 15 3.16e-5 5e-5 500 2500 8 64 1:00:00 4
 
 echo ""
 echo "=== Wave 1 (Uniform L17_14/L17_15 + Live Watchdog) Submitted Cleanly! ==="

@@ -10,6 +10,12 @@ set -euo pipefail
 
 source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
 export MPICH_GPU_SUPPORT_ENABLED=1
+# Prevent stale libfabric CXI MR cache & HSA GPU-IPC handles across 50-step remesh hipFree/hipMalloc cycles!
+export FI_MR_CACHE_MONITOR=memhooks
+export MPICH_OFI_NIC_POLICY=GPU
+if (( NODES >= 4 )); then
+  export MPICH_GPU_IPC_ENABLED=0
+fi
 # NOTE: Never set MPICH_GPU_IPC_CACHE_MAX_SIZE < 7 (deadlocks Cray MPICH GTL on 8-GCD Frontier nodes).
 export OMP_NUM_THREADS=7
 export DENDRO_GW_SHELL_ONLY=1
@@ -42,30 +48,37 @@ if [[ ! -f local.par.toml ]]; then
   ln -sf "${TPID_DIR}/tp_${TPID_TAG}_tpid_sol.bin" "${CASE_DIR}/tp_${TPID_TAG}_tpid_sol.bin"
 fi
 
-# Auto-enable checkpoint restore if a completed checkpoint exists!
+# Auto-enable checkpoint restore if a completed checkpoint exists, and sync CKPT_FREQ!
 if ls cp/*.latest >/dev/null 2>&1; then
-  echo "=== [RESUME] Found checkpoint in ${CASE_DIR}/cp; setting BSSN_RESTORE_SOLVER = 1 ==="
+  echo "=== [RESUME] Found checkpoint in ${CASE_DIR}/cp; setting BSSN_RESTORE_SOLVER = 1 (CKPT_FREQ=${CKPT_FREQ}) ==="
   sed -i 's/^BSSN_RESTORE_SOLVER = .*/BSSN_RESTORE_SOLVER = 1/' local.par.toml
+fi
+sed -i "s/^BSSN_CHECKPT_FREQ = .*/BSSN_CHECKPT_FREQ = ${CKPT_FREQ}/" local.par.toml
+
+CUR_CKPT_STEP="0"
+if [[ -f cp/bssn_cp.latest ]]; then
+  CUR_CKPT_STEP=$(grep -oE '"step":[0-9]+' cp/bssn_cp.latest | cut -d: -f2 || echo "0")
 fi
 
 LOG="run_${SLURM_JOB_ID}.log"
-echo "=== Live OED Case: ${CASE_DIR} (job ${SLURM_JOB_ID}, N=${NODES}, np=${NP}, q=${Q_VAL}, L=${LEV_SMALL}_${LEV_BIG}) ==="
+echo "=== Live OED Case: ${CASE_DIR} (job ${SLURM_JOB_ID}, N=${NODES}, np=${NP}, q=${Q_VAL}, L=${LEV_SMALL}_${LEV_BIG}, ckpt_step=${CUR_CKPT_STEP}, GPU_IPC=${MPICH_GPU_IPC_ENABLED:-1}) ==="
 echo "Nodes: ${SLURM_JOB_NODELIST}  Date: $(date)"
 
 t0=$(date +%s)
 MAX_OCTS="${MAX_OCTS:-$(( NODES <= 4 ? 450000 : 850000 ))}"
+rm -f .wd_reason
 set +e
 srun -N "$NODES" -n "$NP" -c 7 --gpus-per-task=1 --gpu-bind=closest \
   "$DENDRO_BUILD/BSSN_GR/bssnSolverCUDA" local.par.toml 1 > "$LOG" 2>&1 &
 SRUN_PID=$!
 
-# Live zero-overhead physics & stability watchdog (checks every 45s -> aborts bad runs in <1 min!)
+# Live zero-overhead physics & stability watchdog (checks every 30s -> aborts bad runs in <1 min!)
 (
-  sleep 45
+  sleep 30
   while kill -0 "$SRUN_PID" 2>/dev/null; do
     reason=""
     if [[ -f "$LOG" ]]; then
-      if tail -n 120 "$LOG" | grep -qiE "metric determinent.*is negative|U_ALPHA.*(nan|inf)"; then
+      if tail -n 150 "$LOG" | grep -qiE "metric determinent.*is negative|enforce_bssn_constraint: det\(gtd\) != 1|U_ALPHA.*(nan|inf)"; then
         reason="negative_metric_or_NaN"
       fi
       if [[ -z "$reason" ]]; then
@@ -89,14 +102,14 @@ SRUN_PID=$!
       fi
     fi
     if [[ -n "$reason" ]]; then
-      echo "job=${SLURM_JOB_ID} watchdog=${reason} at $(date -Is)" > FAILED
+      echo "$reason" > .wd_reason
       echo "=== [WATCHDOG ABORT] ${CASE_DIR}: ${reason} (killing srun pid ${SRUN_PID}) ==="
       kill -TERM "$SRUN_PID" 2>/dev/null || true
       sleep 5
       kill -KILL "$SRUN_PID" 2>/dev/null || true
       exit 0
     fi
-    sleep 45
+    sleep 30
   done
 ) &
 WD_PID=$!
@@ -112,13 +125,44 @@ t1=$(date +%s)
 echo "=== Finished job ${SLURM_JOB_ID}: rc=${rc} wall=$((t1 - t0))s ($(date)) ==="
 tail -n 15 "$LOG" || true
 
-# Safety guard: mark FAILED if NaN or lapse blowup (U_ALPHA > 1.05) occurred so chained segments don't waste NH!
-if grep -qiE "nan|inf\)" "$LOG" && grep -q "U_ALPHA" "$LOG"; then
-  if tail -n 100 "$LOG" | grep -qiE "U_ALPHA.*nan"; then
-    echo "job=${SLURM_JOB_ID} NaN in U_ALPHA at $(date -Is)" > FAILED
-    echo "=== MARKED FAILED (NaN): ${CASE_DIR} ==="
+WD_REASON=""
+[[ -f .wd_reason ]] && WD_REASON=$(cat .wd_reason) && rm -f .wd_reason
+
+NEW_CKPT_STEP="0"
+if [[ -f cp/bssn_cp.latest ]]; then
+  NEW_CKPT_STEP=$(grep -oE '"step":[0-9]+' cp/bssn_cp.latest | cut -d: -f2 || echo "0")
+fi
+
+# Permanent failure on unbound orbit or octant explosion; allow at most 1 retry on transient metric/MPI crash
+# from a checkpoint that hasn't already failed once (prevents infinite crash loops while recovering transient GTL glitches).
+if [[ "$WD_REASON" == unbound_orbit* || "$WD_REASON" == octant_explosion* || "$WD_REASON" == log_stalled* ]]; then
+  echo "job=${SLURM_JOB_ID} watchdog=${WD_REASON} at $(date -Is)" > FAILED
+  echo "=== MARKED FAILED (${WD_REASON}): ${CASE_DIR} ==="
+  exit 0
+fi
+
+is_metric_err=0
+if [[ "$WD_REASON" == "negative_metric_or_NaN" ]] || tail -n 120 "$LOG" | grep -qiE "metric determinent.*is negative|enforce_bssn_constraint: det\(gtd\) != 1|U_ALPHA.*nan"; then
+  is_metric_err=1
+fi
+
+if (( is_metric_err == 1 )); then
+  prev_fail_step=""
+  [[ -f LAST_FAIL_STEP ]] && prev_fail_step=$(cat LAST_FAIL_STEP)
+  if [[ "$prev_fail_step" == "$NEW_CKPT_STEP" ]]; then
+    echo "job=${SLURM_JOB_ID} repeated_metric_NaN_at_ckpt_step=${NEW_CKPT_STEP} at $(date -Is)" > FAILED
+    echo "=== MARKED FAILED (repeated crash at ckpt step ${NEW_CKPT_STEP}): ${CASE_DIR} ==="
+    exit 0
+  else
+    echo "$NEW_CKPT_STEP" > LAST_FAIL_STEP
+    echo "=== [TRANSIENT RETRY ALLOWED ONCE] recorded LAST_FAIL_STEP=${NEW_CKPT_STEP}; next segment will retry from clean checkpoint ==="
     exit 0
   fi
+fi
+
+# Clear LAST_FAIL_STEP if this segment advanced cleanly!
+if (( NEW_CKPT_STEP > CUR_CKPT_STEP )); then
+  rm -f LAST_FAIL_STEP
 fi
 
 if [[ "$rc" -eq 0 ]] && grep -q "ETS time" "$LOG"; then
