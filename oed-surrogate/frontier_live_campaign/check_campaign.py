@@ -34,7 +34,7 @@ def main():
         if par.exists():
             m = re.search(r"BSSN_RK_TIME_END\s*=\s*([0-9.eE+-]+)", par.read_text())
             if m: tend = float(m.group(1))
-        t_max, steps, sep_d = 0.0, 0, 0.0
+        t_max, steps, sep_d = 0.0, 0, None
         bhf = d / "dat" / "dgr_BHLocations.dat"
         if bhf.exists():
             lines = [ln.strip() for ln in bhf.read_text().splitlines() if ln.strip() and not ln.startswith("TimeStep")]
@@ -59,7 +59,7 @@ def main():
             m_al = re.findall(r"U_ALPHA \(min,max\)\s*:\s*\(([^)]+)\)", txt)
             if m_al:
                 u_al = m_al[-1].strip()
-        d_str = f"{sep_d:5.2f}M" if sep_d > 0 else "     -"
+        d_str = f"{sep_d:5.2f}M" if sep_d is not None else "     -"
         print(f"  {d.name:20s} | {status:8s} | {t_max:6.1f} / {tend:5.0f}M | {d_str:>6s} | {steps:7d} | {octs:9d} | {u_al:>24s} | {len(logs):4d}")
 
 

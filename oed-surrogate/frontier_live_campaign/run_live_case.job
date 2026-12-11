@@ -101,9 +101,16 @@ SRUN_PID=$!
         reason="unbound_orbit_D=${bad_d}M"
       fi
     fi
+    # Auto-stop cleanly once post-merger ringdown has completely passed r=100M (t >= t_mrg + 205M, D < 0.05M)!
+    if [[ -z "$reason" && -f dat/dgr_BHLocations.dat ]]; then
+      ringdown_done=$(awk 'NR>1 && NF>=8 && $1 ~ /^[0-9]+$/ {d=sqrt(($3-$6)^2+($4-$7)^2+($5-$8)^2); if (tm==0 && d<0.05 && $2>20) tm=$2; lastt=$2; lastd=d} END {if (tm>0 && lastd<0.05 && lastt >= tm + 205.0) printf "t=%.1fM_tmrg=%.1fM", lastt, tm}' dat/dgr_BHLocations.dat)
+      if [[ -n "$ringdown_done" ]]; then
+        reason="ringdown_complete_${ringdown_done}"
+      fi
+    fi
     if [[ -n "$reason" ]]; then
       echo "$reason" > .wd_reason
-      echo "=== [WATCHDOG ABORT] ${CASE_DIR}: ${reason} (killing srun pid ${SRUN_PID}) ==="
+      echo "=== [WATCHDOG STOP] ${CASE_DIR}: ${reason} (stopping srun pid ${SRUN_PID}) ==="
       kill -TERM "$SRUN_PID" 2>/dev/null || true
       sleep 5
       kill -KILL "$SRUN_PID" 2>/dev/null || true
@@ -131,6 +138,12 @@ WD_REASON=""
 NEW_CKPT_STEP="0"
 if [[ -f cp/bssn_cp.latest ]]; then
   NEW_CKPT_STEP=$(grep -oE '"step":[0-9]+' cp/bssn_cp.latest | cut -d: -f2 || echo "0")
+fi
+
+if [[ "$WD_REASON" == ringdown_complete* ]]; then
+  echo "job=${SLURM_JOB_ID} ${WD_REASON} wall=$((t1 - t0))s $(date -Is)" > DONE
+  echo "=== MARKED DONE (${WD_REASON}): ${CASE_DIR} ==="
+  exit 0
 fi
 
 # Permanent failure on unbound orbit or octant explosion; allow at most 1 retry on transient metric/MPI crash
