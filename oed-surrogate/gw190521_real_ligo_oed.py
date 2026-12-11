@@ -386,8 +386,8 @@ def main():
     init_c = set(int(i) for i in init_pool[:12])
     init_f = set(int(i) for i in init_pool[:4])
 
-    # Evaluate M_det fixed at optimal detector-frame mass band [240, 260, 280] for fast closed-loop OED rounds
-    M_oed = [240.0, 260.0, 280.0]
+    # Evaluate M_det across [220, 240, 260, 280] Msun (includes 220 Msun secondary peak!)
+    M_oed = [220.0, 240.0, 260.0, 280.0]
     ll_nr_oed, _, _, _ = like.scan_catalog_coherent(H_hi, M_oed, ra_opt, dec_opt, psi_opt)
     p_nr_oed = loglike_to_posterior(ll_nr_oed)
     ll_eob_oed, _, _, _ = like.scan_catalog_coherent(H_eob, M_oed, ra_opt, dec_opt, psi_opt)
@@ -500,15 +500,17 @@ def main():
         print(f"  {slbl:42s} | {kl_v:8.4f} | {msnr:7.2f} | {100*phie:8.1f}% | ({mq:4.2f}, {me_:5.3f}) | ({ac:2d},{af:2d})", flush=True)
         out_oed["strategies"][skey] = {"kl": kl_v, "max_snr": msnr, "p_hie": phie, "post_q": mq, "post_e": me_, "ac": ac, "af": af}
 
-    # 3. Full Continuous 10D Coherent H1+L1+V1 emcee MCMC on REAL GW190521 Strain Data!
-    # Parameters: [M_det, q, chi_eff, chi_a, ex, ey, cos_iota, log_dL, phi_c, dt_c] (at coherent sky peak!)
+    # 3. Full Continuous 13D Sky-Marginalized Coherent H1+L1+V1 emcee MCMC on REAL GW190521 Strain Data!
+    # ALL 5 intrinsic eccentric + ALL 8 extrinsic params:
+    #   [M_det, q, chi_eff, chi_a, ex, ey, cos_iota, log_dL, phi_c, dt_c, ra, sin_dec, psi]
+    # Exact flat-in-eccentricity prior p(e) = const on [0, 0.55] via exact -log(e) polar Jacobian!
+    # Exact isotropic sky prior: uniform in ra in [0, 2pi), sin(dec) in [-1, 1], psi in [0, pi)!
     print("\n" + "=" * 116, flush=True)
-    print("CONTINUOUS 10D COHERENT H1+L1+V1 MCMC ON REAL GW190521 DATA (B=48 Active Surrogates vs LVK GWTC-2.1)", flush=True)
+    print("CONTINUOUS 13D SKY-MARGINALIZED COHERENT H1+L1+V1 MCMC ON REAL GW190521 (TRUE FLAT-IN-e PRIOR p(e)=const!)", flush=True)
     print("=" * 116, flush=True)
     keep_eob = np.where(valid_eob)[0]
     m_eob_cont = MultiChannelFineGP(slices, basis.mode_energy).fit(X[keep_eob], Ze[keep_eob])
 
-    # Build final continuous surrogates from the B=48 closed-loop OED points!
     ic_ef, if_ef = final_models["eob_fine"]
     ife_ef = [i for i in if_ef if valid_eob[i]] or if_ef
     m_ef_c = MultiChannelFineGP(slices, basis.mode_energy).fit(X[ife_ef], Rf[ife_ef])
@@ -519,46 +521,47 @@ def main():
         Ye_c=m_eob_cont.predict(X[ic_f])[0], Ye_f=m_eob_cont.predict(X[if_f])[0]
     )
 
-    lo10 = np.array([180.0, 1.01, -0.80, -0.80, -0.50, -0.50, -0.99, math.log(800.0),  -math.pi, -0.05])
-    hi10 = np.array([340.0, 6.00,  0.80,  0.80,  0.50,  0.50,  0.99, math.log(9000.0),  math.pi,  0.05])
-    # Initialize cleanly near GW190521 physical region
-    th_init = np.array([260.0, 1.5, 0.0, 0.0, 0.10, 0.05, 0.85, math.log(3500.0), 0.5, float(dt_nr_true[top5[0]])])
+    lo13 = np.array([180.0, 1.01, -0.80, -0.80, -0.55, -0.55, -0.99, math.log(800.0),  -math.pi, -0.05,  0.0,            -0.999, 0.0])
+    hi13 = np.array([340.0, 6.00,  0.80,  0.80,  0.55,  0.55,  0.99, math.log(9000.0),  math.pi,  0.05,  2.0 * math.pi,   0.999, math.pi])
+    th_init = np.array([256.0, 1.5, 0.0, 0.0, 0.12, 0.05, 0.85, math.log(3800.0), 0.5, float(dt_nr_true[top5[0]]),
+                        ra_opt % (2.0 * math.pi), math.sin(dec_opt), psi_opt % math.pi])
 
-    out_oed["mcmc_10d_real"] = {}
+    out_oed["mcmc_13d_real_flat_e"] = {}
+    print("  [Prior Check: True flat-in-e on [0, 0.55] -> prior median e = 0.275, P_prior(e >= 0.25) = 54.5%]", flush=True)
     for mkey, mlbl, pred_fn in [
         ("seobnr_cont", "A. SEOBNRv5EHM Continuous Surr (0 NR)", lambda Xq: m_eob_cont.predict(Xq)[0]),
         ("eob_fine",    "B. Batch EOB+Fine-NR OED (B=48)",       lambda Xq: m_eob_cont.predict(Xq)[0] + m_ef_c.predict(Xq)[0]),
         ("fused_dino",  "C. FUSED GP(+)DI-GW-MF-PFN OED (B=48)", lambda Xq: m_fuse_c.predict_fine(Xq, Ye_te=m_eob_cont.predict(Xq)[0])[0]),
     ]:
-        def log_prob_10d(TH, fn=pred_fn):
-            M_w, q_w, ce_w, ca_w, ex_w, ey_w, ci_w, ld_w, ph_w, dt_w = [TH[:, j] for j in range(10)]
+        def log_prob_13d(TH, fn=pred_fn):
+            M_w, q_w, ce_w, ca_w, ex_w, ey_w, ci_w, ld_w, ph_w, dt_w, ra_w, sdec_w, psi_w = [TH[:, j] for j in range(13)]
             e_w = np.hypot(ex_w, ey_w)
-            ok = e_w <= 0.55
+            ok = (e_w >= 1e-4) & (e_w <= 0.55)
             res_lp = np.full(len(TH), -1e30, dtype=np.float64)
             if not np.any(ok):
                 return res_lp
             Xq = np.column_stack([np.log(q_w[ok]), q_w[ok] / ((1 + q_w[ok]) ** 2), ce_w[ok], ca_w[ok], ex_w[ok], ey_w[ok], e_w[ok]])
             H_b = basis.decode(fn(Xq))
-            B_ = len(Xq)
+            dec_w = np.arcsin(np.clip(sdec_w[ok], -0.9999, 0.9999))
             ll = like.log_likelihood_batch(
                 H_b, M_w[ok], np.exp(ld_w[ok]), np.arccos(np.clip(ci_w[ok], -1, 1)), ph_w[ok], dt_w[ok],
-                np.full(B_, ra_opt), np.full(B_, dec_opt), np.full(B_, psi_opt)
+                ra_w[ok], dec_w, psi_w[ok]
             )
-            # Volumetric d_L^3 prior + flat-in-e prior (1/e Jacobian for polar -> Cartesian ex,ey -> mild flat-in-e!)
-            res_lp[ok] = ll + 3.0 * ld_w[ok]
+            # Exact volumetric d_L^3 prior (+3*log d_L) AND exact flat-in-e prior (-log e polar Jacobian)!
+            res_lp[ok] = ll + 3.0 * ld_w[ok] - np.log(e_w[ok])
             return res_lp
 
-        samps, _ = run_emcee_continuous_9d(log_prob_10d, th_init, lo10, hi10, n_walkers=40, n_steps=450, burn=180, seed=190521)
-        M_s = samps[:, 0]; q_s = samps[:, 1]; ce_s = samps[:, 2]; e_s = np.hypot(samps[:, 4], samps[:, 5]); dL_s = np.exp(samps[:, 7]) / 1000.0
-        # Compute matched-filter SNR at posterior median
+        samps, acc_13 = run_emcee_continuous_9d(log_prob_13d, th_init, lo13, hi13, n_walkers=52, n_steps=500, burn=200, seed=190521)
+        M_s = samps[:, 0]; q_s = samps[:, 1]; e_s = np.hypot(samps[:, 4], samps[:, 5]); dL_s = np.exp(samps[:, 7]) / 1000.0
         thm = np.median(samps, axis=0)[None, :]
-        ll_med = float(log_prob_10d(thm)[0] - 3.0 * thm[0, 7])
+        e_med_pt = float(math.hypot(thm[0, 4], thm[0, 5]))
+        ll_med = float(log_prob_13d(thm)[0] - 3.0 * thm[0, 7] + math.log(max(e_med_pt, 1e-4)))
         snr_med = math.sqrt(max(0.0, 2.0 * ll_med))
         q50 = lambda a: (float(np.median(a)), float(np.quantile(a, 0.05)), float(np.quantile(a, 0.95)))
         m50, mlo, mhi = q50(M_s); q_50, qlo, qhi = q50(q_s); e50, elo, ehi = q50(e_s); d50, dlo, dhi = q50(dL_s)
-        out_oed["mcmc_10d_real"][mkey] = {
+        out_oed["mcmc_13d_real_flat_e"][mkey] = {
             "M_det": [m50, mlo, mhi], "q": [q_50, qlo, qhi], "e": [e50, elo, ehi], "dL_Gpc": [d50, dlo, dhi],
-            "p_hie": float(np.mean(e_s >= 0.25)), "med_snr": snr_med,
+            "p_hie": float(np.mean(e_s >= 0.25)), "med_snr": snr_med, "acc": float(acc_13),
         }
         print(
             f"  {mlbl:40s} | M_det={m50:5.1f} [{mlo:5.1f},{mhi:5.1f}] | q={q_50:4.2f} [{qlo:4.2f},{qhi:4.2f}] | "
