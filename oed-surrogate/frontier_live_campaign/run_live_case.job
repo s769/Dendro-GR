@@ -96,7 +96,8 @@ SRUN_PID=$!
       fi
     fi
     if [[ -z "$reason" && -f dat/dgr_BHLocations.dat ]]; then
-      bad_d=$(tail -n 1 dat/dgr_BHLocations.dat | awk 'NF>=8 && $1 ~ /^[0-9]+$/ {d=sqrt(($3-$6)^2+($4-$7)^2+($5-$8)^2); if (d > 10.2) printf "%.2f", d}')
+      max_d="${MAX_D_UNBOUND:-10.2}"
+      bad_d=$(tail -n 1 dat/dgr_BHLocations.dat | awk -v md="$max_d" 'NF>=8 && $1 ~ /^[0-9]+$/ {d=sqrt(($3-$6)^2+($4-$7)^2+($5-$8)^2); if (d > md) printf "%.2f", d}')
       if [[ -n "$bad_d" ]]; then
         reason="unbound_orbit_D=${bad_d}M"
       fi

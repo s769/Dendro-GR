@@ -140,12 +140,25 @@ def extract_multimode_waveform(run_dir: Path, u_grid: np.ndarray, use_strain: bo
         H_str[k] = hf[i0:i1]
 
     # Align overall orbital phase at u = 0 so phi_22(u=0) = 0 cleanly!
+    # CRITICAL NR convention (Boyle/Varma NRSur): dividing angle(h22) in (-pi,pi] by 2 leaves
+    # a Z_2 pi-orbital-phase ambiguity that flips odd-m modes ((2,1),(3,3)) by -1!
+    # Break the Z_2 ambiguity canonically using the odd-m (2,1) mode: enforce Im(h_{2,1}(u=0)) >= 0!
     ipk = int(np.argmin(np.abs(u_grid)))
     H = H_str if use_strain else H_psi4
     phi0 = float(np.angle(H[0, ipk]))
     for k, (_, m) in enumerate(MODES):
         H[k] *= np.exp(-1j * (m / 2.0) * phi0)
-        H_psi4[k] *= np.exp(-1j * (m / 2.0) * float(np.angle(H_psi4[0, ipk])))
+    if H[1, ipk].imag < 0.0:
+        for k, (_, m) in enumerate(MODES):
+            if m % 2 == 1:
+                H[k] = -H[k]
+    phi0_p = float(np.angle(H_psi4[0, ipk]))
+    for k, (_, m) in enumerate(MODES):
+        H_psi4[k] *= np.exp(-1j * (m / 2.0) * phi0_p)
+    if H_psi4[1, ipk].imag < 0.0:
+        for k, (_, m) in enumerate(MODES):
+            if m % 2 == 1:
+                H_psi4[k] = -H_psi4[k]
     return H, H_psi4, t_pk
 
 
@@ -209,7 +222,7 @@ def build_and_run(allow_partial=False):
     print(f"LIVE FRONTIER q=6..12 MULTIFIDELITY SURROGATE & AUTONOMOUS OED DRIVER (device={device})")
     print("=" * 114)
 
-    u_grid = np.arange(-100.0, 75.0, 0.5)  # 350 samples, du=0.5M, merger peak at u=0!
+    u_grid = np.arange(-55.0, 60.0, 0.5)  # 230 samples, du=0.5M, 100% post-junk common window across all q=6..12, merger peak at u=0!
     nh_map = query_sacct_nh()
 
     records = []
@@ -237,10 +250,13 @@ def build_and_run(allow_partial=False):
         q, c2, pt = r["th3"]
         print(f"  {r['name']:18s} | {r['role']:9s} | q={q:5.2f} chi2={c2:+.2f} pt={pt:.2f} | t_pk100={r['t_pk']:5.1f}M | NH={r['nh']:5.1f}")
 
-    # Partition strictly: training coarse, training fine (MF), training fine-only baseline, held-out targets!
+    # Partition strictly with ZERO cross-track leakage:
+    #   - Track A (MF): all coarse runs (c01..c08, w2c*, w3c*) + Track A fine runs (f01, f05, w2f*, w3f*)
+    #   - Track B (Unbiased Equal-NH Fine-Only Baseline): shared Wave-1 fine seeds (f01, f05) + fb* ONLY!
+    #   - Held-out targets: tgt_* (NEVER seen by either SVD basis or surrogate!)
     rc = [r for r in records if r["role"] == "coarse"]
     rf = [r for r in records if r["role"] == "fine"]
-    rf_base = [r for r in records if r["role"] in ("fine", "fine_base")]
+    rf_base = [r for r in records if r["role"] == "fine_base" or r["name"] in ("f01_q6_e12_s0", "f05_q9_e28_s0")]
     rt = [r for r in records if r["role"] == "target"]
 
     # Save live Frontier dataset bundle (.npz) for permanent archival & reproducibility!
@@ -264,10 +280,11 @@ def build_and_run(allow_partial=False):
         print("Not enough completed runs yet for surrogate fit.")
         return
 
-    # STRICT ZERO-UNSEEN-TARGET SVD BASIS (fit ONLY on observed training runs: rc + rf!)
+    # STRICT ZERO-UNSEEN-TARGET SVD BASIS (fit ONLY on observed training runs: rc + rf, pinned at exact u=0!)
     H_tr_all = np.stack([r["H_str"] for r in rc + rf])
     k_svd = min(12, len(H_tr_all))
-    basis = MultiModeEccSVDBasis(k_svd, k_svd, min(16, len(H_tr_all))).fit(H_tr_all)
+    ipk0 = int(np.argmin(np.abs(u_grid)))
+    basis = MultiModeEccSVDBasis(k_svd, k_svd, min(16, len(H_tr_all)), ipk_u0=ipk0).fit(H_tr_all)
     slices = [(0, basis.ka), (basis.ka, basis.ka + basis.kp), (basis.ka + basis.kp, basis.ka + basis.kp + basis.kh)]
     print(f"Strict zero-target SVD basis: ka={basis.ka}, kp={basis.kp}, kh={basis.kh} (D_z={basis.ka+basis.kp+basis.kh})")
 
@@ -276,7 +293,12 @@ def build_and_run(allow_partial=False):
     Xf = np.stack([r["feat7"] for r in rf])
     Yf = basis.encode(np.stack([r["H_str"] for r in rf]))
     Xfb = np.stack([r["feat7"] for r in rf_base])
-    Yfb = basis.encode(np.stack([r["H_str"] for r in rf_base]))
+    # Track B (Fine-Only Baseline) gets its OWN isolated SVD basis fit ONLY on Track-B fine runs (0 Track-A leakage!)
+    H_fb_all = np.stack([r["H_str"] for r in rf_base])
+    k_fb = min(12, len(H_fb_all))
+    basis_fb = MultiModeEccSVDBasis(k_fb, k_fb, min(16, len(H_fb_all)), ipk_u0=ipk0).fit(H_fb_all) if len(rf_base) >= 2 else None
+    slices_fb = [(0, basis_fb.ka), (basis_fb.ka, basis_fb.ka + basis_fb.kp), (basis_fb.ka + basis_fb.kp, basis_fb.ka + basis_fb.kp + basis_fb.kh)] if basis_fb is not None else None
+    Yfb = basis_fb.encode(H_fb_all) if basis_fb is not None else None
     Xt = np.stack([r["feat7"] for r in rt])
 
     nh_c = sum(r["nh"] for r in rc)
@@ -290,34 +312,34 @@ def build_and_run(allow_partial=False):
 
     # Fit Surrogates (ZERO Frontier fine-tuning of DI-GW-MF-PFN!)
     m_coarse = MultiChannelFineGP(slices, basis.mode_energy).fit(Xc, Yc)
-    m_fine_only = MultiChannelFineGP(slices, basis.mode_energy).fit(Xfb, Yfb) if len(rf_base) >= 2 else None
+    m_fine_only = MultiChannelFineGP(slices_fb, basis_fb.mode_energy).fit(Xfb, Yfb) if len(rf_base) >= 2 else None
     m_mfgp = MultiChannelMFGP(slices, basis.mode_energy).fit(Xc, Yc, Xf, Yf) if len(rf) >= 2 else None
     pfn_model = load_pretrained_pfn(DINO_CKPT, device=device)
     m_pfn = GWMFPFNPredictor(pfn_model, device=device).fit(Xc, Yc, Xf, Yf)
-    m_fused = FusedGPMFPFN(slices, basis.mode_energy, pfn_model, use_eob=False, device=device).fit(Xc, Yc, Xf, Yf) if len(rf) >= 2 else None
+    m_fused = FusedGPMFPFN(pfn_model, slices, basis.mode_energy, device=device, moment_matched_var=True).fit(Xc, Yc, Xf, Yf) if len(rf) >= 2 else None
 
-    models = [("Coarse-Only GP (L17_14)", m_coarse)]
+    models = [("Coarse-Only GP (L17_14)", m_coarse, basis)]
     if m_fine_only is not None:
-        models.append((f"Fine-Only GP ({len(rf_base)}f, {nh_fb:.0f} NH)", m_fine_only))
+        models.append((f"Fine-Only GP ({len(rf_base)}f, {nh_fb:.0f} NH)", m_fine_only, basis_fb))
     if m_mfgp is not None:
-        models.append((f"2T MF-GP ({len(rc)}c+{len(rf)}f, {nh_c+nh_f:.0f} NH)", m_mfgp))
-    models.append((f"2T DI-GW-MF-PFN (Zero-Shot!)", m_pfn))
+        models.append((f"2T MF-GP ({len(rc)}c+{len(rf)}f, {nh_c+nh_f:.0f} NH)", m_mfgp, basis))
+    models.append((f"2T DI-GW-MF-PFN (Zero-Shot!)", m_pfn, basis))
     if m_fused is not None:
-        models.append((f"2T Fused GP (+) DI-PFN (Flagship)", m_fused))
+        models.append((f"2T Fused GP (+) DI-PFN (Flagship)", m_fused, basis))
 
     print("\n=== HELD-OUT REAL FRONTIER TARGET EVALUATION (r = 100 M, 4-mode Strain, iota = pi/3) ===")
     eval_out = {}
     for ti, r in enumerate(rt):
         print(f"\n  Target: {r['name']} (q={r['th3'][0]:.2f}, chi2={r['th3'][1]:+.2f}, pt={r['th3'][2]:.2f}, NH={r['nh']:.1f})")
         eval_out[r["name"]] = {}
-        for mname, mdl in models:
+        for mname, mdl, b_use in models:
             if isinstance(mdl, FusedGPMFPFN):
                 mu_z, sd_z, wp = mdl.predict_fine(Xt[ti : ti + 1])
             elif isinstance(mdl, (MultiChannelMFGP, GWMFPFNPredictor)):
                 mu_z, sd_z = mdl.predict_fine(Xt[ti : ti + 1])
             else:
                 mu_z, sd_z = mdl.predict(Xt[ti : ti + 1])
-            H_hat = basis.decode(mu_z)[0]
+            H_hat = b_use.decode(mu_z)[0]
             pm, mm_4m = multimode_mismatch(H_hat, r["H_str"], du=0.5, iota=math.pi / 3.0)
             print(
                 f"    {mname:38s} | 4-Mode(pi/3)={mm_4m:.3e} | "

@@ -136,12 +136,13 @@ class FusedGPMFPFN:
       prec_pfn(x) = 1 / (s_pfn^2 * var_pfn(x))
       mu_fused(x) = (prec_gp * mu_gp + prec_pfn * mu_pfn) / (prec_gp + prec_pfn)
     """
-    def __init__(self, pfn_model, slices, mode_energy, device="cuda"):
+    def __init__(self, pfn_model, slices, mode_energy, device="cuda", moment_matched_var=False):
         self.pfn_model = pfn_model
         self.slices = slices
         self.mode_energy = np.asarray(mode_energy, dtype=np.float64)
         self.me_w = self.mode_energy / (np.sum(self.mode_energy) + 1e-30)
         self.device = device
+        self.moment_matched_var = moment_matched_var
 
     def _gp_loo_fine(self, m_gp, X_c, Y_c, X_f, Y_f):
         """Exact closed-form analytic LOO mean & variance at fine points from MFCoKrigingGP K_joint^{-1}!"""
@@ -211,7 +212,11 @@ class FusedGPMFPFN:
         # Exact Product-of-Experts precision weighting!
         w_pfn = v_gp / (v_gp + v_pfn)
         mu = (1.0 - w_pfn) * mu_gp + w_pfn * mu_pfn
-        sd = np.sqrt(1.0 / (1.0 / v_gp + 1.0 / v_pfn))
+        if getattr(self, "moment_matched_var", False):
+            # Calibrated variance for correlated experts trained on the same NR dataset (never shrinks by 1/sqrt(2)!)
+            sd = np.sqrt((1.0 - w_pfn) * v_gp + w_pfn * v_pfn + w_pfn * (1.0 - w_pfn) * ((mu_gp - mu_pfn) ** 2))
+        else:
+            sd = np.sqrt(1.0 / (1.0 / v_gp + 1.0 / v_pfn))
         w_pfn_avg = np.sum(w_pfn * self.me_w[None, :], axis=1)
         return mu, sd, w_pfn_avg
 

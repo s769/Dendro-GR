@@ -39,19 +39,20 @@ class MultiModeEccSVDBasis:
     """Lossless coorbital SVD basis for multi-mode eccentric waveforms: (2,2), (2,1), (3,3), (4,4).
     Encodes (2,2) as (A22, P22) and higher harmonics in coorbital frame h_{lm}*exp(-i*(m/2)*P22)
     so every channel is smooth and non-oscillatory!"""
-    def __init__(self, k_a=16, k_p=16, k_hm=18):
+    def __init__(self, k_a=16, k_p=16, k_hm=18, ipk_u0=None):
         self.k_a, self.k_p, self.k_hm = k_a, k_p, k_hm
+        self.ipk_u0 = ipk_u0
         self.ms = np.array([2, 1, 3, 4], dtype=np.float64)
 
-    def _to_channels(self, H):
+    def _to_channels(self, H, set_ipk=False):
         # H: (N, 4, Nt) complex
         N, _, Nt = H.shape
-        ipk = Nt - 30  # approximate peak index; actual pin uses argmax(|h22|) or common u=0
         A22 = np.abs(H[:, 0, :])
         P22 = np.unwrap(np.angle(H[:, 0, :]), axis=-1)
-        # Re-pin P22 at peak of |H[:,0]| (already pinned at u=0 during prep, keep exact!)
-        ipk_u0 = int(np.argmin(np.abs(np.arange(-1200.0, 60.0, 2.0)))) if Nt == 630 else int(np.argmax(A22.mean(0)))
-        P22 = P22 - P22[:, ipk_u0 : ipk_u0 + 1]
+        # CRITICAL: Always pin P22 to ONE consistent index saved at fit() time (never recompute per test sample!)
+        if self.ipk_u0 is None or set_ipk:
+            self.ipk_u0 = int(np.argmin(np.abs(np.arange(-1200.0, 60.0, 2.0)))) if Nt == 630 else int(np.argmax(A22.mean(0)))
+        P22 = P22 - P22[:, self.ipk_u0 : self.ipk_u0 + 1]
         phi_orb = 0.5 * P22
         # Coorbital complex higher modes: (2,1), (3,3), (4,4) -> 6 smooth real arrays concatenated along time
         hm_ch = []
@@ -63,7 +64,7 @@ class MultiModeEccSVDBasis:
         return A22, P22, HM
 
     def fit(self, H):
-        A22, P22, HM = self._to_channels(H)
+        A22, P22, HM = self._to_channels(H, set_ipk=(self.ipk_u0 is None))
         self.Nt = H.shape[-1]
         self.mu_A = A22.mean(0, keepdims=True)
         self.mu_P = P22.mean(0, keepdims=True)
