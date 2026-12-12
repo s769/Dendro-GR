@@ -25,14 +25,18 @@
 ---
 
 ## Phase 3: Crown-Jewel Capstone — Live Frontier Fully Generic 9D Precessing + Eccentric BBH Inversion
-**Goal:** Demonstrate end-to-end closed-loop `Fused (ChannelDIS-GP ⊕ DI-GW-MF-PFN) + AutonomousOED + Exact-Lag Dense Newton-HMC` Bayesian parameter estimation in a **simultaneously precessing + eccentric high-$q$ regime where NO NR surrogate (`NRSur7dq4`) and NO eccentric EOB model (`SEOBNRv5EHM`) exist**.
+**Goal:** Demonstrate end-to-end closed-loop `Fused (ChannelDIS-GP ⊕ DI-GW-MF-PFN) + AutonomousOED + Exact-Lag Dense Newton-HMC` Bayesian parameter estimation in a **simultaneously precessing + eccentric regime where NO NR surrogate (`NRSur7dq4`) and NO eccentric EOB model (`SEOBNRv5EHM`) exist** — while explicitly accounting for known GW parameter degeneracies (Romero-Shaw et al. 2023; Ramos-Buades et al. 2023; Gamba et al. 2023; Calderón Bustillo et al. 2021).
+
+### Literature Degeneracy Design Rules
+1. **Breaking Eccentricity–Precession Mimicry:** Short `1–2`-orbit signals (`D₀ = 8 M`) suffer severe `(e, χ_p)` mimicry. Using **`q = 3.0` at wider initial separation `D₀ = 10.5 M` (`~4–5` eccentric orbits + clear precession wobble)**, observed off-axis (**`ι = 65°`**) across coherent **`H1 + L1 + V1` (`SNR = 30`)** with **all `(2, -2..+2), (3, ±3), (4, ±4)` modes** (capturing precession-induced equatorial symmetry breaking `h_{l,m} ≠ (-1)^l h_{l,-m}^*`), cleanly separates eccentricity from spin precession.
+2. **Explicit Identifiability Separation (OPTIMUS Gauss-Newton Spectrum):** At `q = 3`, secondary spin `S₁/S₂ ∝ 1/q² = 1/9` and relative spin azimuths are fundamentally weakly identifiable. Rather than overclaiming 9D point recovery, we explicitly compute the **Gauss-Newton Fisher eigenvalue spectrum** to separate the **identifiable subspace** (`M, q, χ_eff, χ_p, e, cos ι, d_L`) from the **prior-dominated null space** (secondary spin `χ⃗₁`, spin azimuths), demonstrating that `AutonomousOED` concentrates Frontier compute strictly on identifiable directions and recovers unbiased posteriors + calibrated 90% CIs.
+3. **Bias Contrast:** Directly show how restricted aligned-eccentric or circular-precessing inversions produce `> 3σ` systematic bias on `tgt_prec_ecc`, whereas joint generic 9D `Fused GP ⊕ DI-PFN + AutonomousOED + Dense GN-HMC` recovers unbiased `(M, q, χ_eff, χ_p, e)`.
 
 - **Held-Out Real Frontier Fine Target (`tgt_prec_ecc`):**
-  - Generic doubly-tilted precessing spins + strong eccentricity at `q = 5.0`:
-    - `q = 5.0`, primary spin `|χ₂| = 0.50` tilted at `θ₂ = 60°, φ₂ = 30°`, secondary spin `|χ₁| = 0.40` tilted at `θ₁ = 75°, φ₁ = 150°`, eccentric momentum `pt_scale = 0.87` (`e ≈ 0.24`).
-  - Note: At `q = 5.0` (`m₁ = 1/6`), `L16_14` coarse (`dx₁/m₁ = 0.0122`, `2N`, `~12 NH`/run) vs `L16_15` fine (`gw-wtol=3.16e-5`, `8N`, `~50 NH`/run) is `2×` faster than `L17` while staying well below the `dx₁/m₁ ≤ 0.0203` stability ceiling!
+  - `q = 3.0`, wider separation **`D₀ = 10.5 M`** (`~4–5` orbits), primary spin **`|χ₂| = 0.65` tilted at `θ₂ = 70°, φ₂ = 30°`** (`χ_p ≈ 0.61`), secondary spin **`|χ₁| = 0.30` at `θ₁ = 90°, φ₁ = 150°`**, eccentric **`pt_scale = 0.90` (`e ≈ 0.20`)**.
+  - **Efficiency bonus:** At `q = 3.0` (`m₁ = 0.25`), `L15_14` coarse (`dx₁/m₁ = 0.0163`, `2N`, `~100 M/hr` → `~15–20 NH`/run) vs `L16_15` fine (`dx₁/m₁ = 0.0081`, `8N`, `~65–80 NH`/run) is `3–4×` faster per $M$ than `q = 12` `L17` while staying well below the `dx₁/m₁ ≤ 0.0203` stability ceiling!
 - **Blind Closed-Loop 9D Posterior-Targeted OED Inversion (`~600–900 NH` total, < 6% of remaining budget):**
-  1. Inject noisy `H1 + L1` (`SNR = 25`, `M_det = 100 M☉`, inclined `ι = π/3`) strain strictly from `tgt_prec_ecc`.
-  2. Start from a sparse Round-0 generic 9D coarse+fine seed (`10` coarse + `2` fine across `q ∈ [3.5, 6.5]`, 3D tilted spins, `pt_scale ∈ [0.84, 0.94]`, `~220 NH`).
-  3. Run 2 closed-loop waves of **posterior-targeted `AutonomousOED`** (`+6` coarse + `2` fine per wave, `~350 NH` total) focused automatically around the noisy event's 9D posterior.
-  4. Run **Exact-Lag Dense Gauss-Newton HMC** on the converged generic 9D multifidelity surrogate to recover unbiased posteriors & 90% credible intervals on `(M, q, χ_eff, χ_p, e, ι, d_L)` directly from real Frontier `Dendro-GR` waveforms!
+  1. Inject noisy `H1 + L1 + V1` (`SNR = 30`, `M_det = 80 M☉`, off-axis `ι = 65°`) strain strictly from `tgt_prec_ecc`.
+  2. Start from a sparse Round-0 generic 9D coarse+fine seed (`10` coarse + `2` fine across `q ∈ [2.0, 4.5]`, 3D tilted spins, `pt_scale ∈ [0.87, 0.96]`, `~300 NH`).
+  3. Run 2 closed-loop waves of **posterior-targeted `AutonomousOED`** (`+6` coarse + `2` fine per wave, `~450 NH` total) focused automatically along the data-informed subspace around the noisy event's 9D posterior.
+  4. Run **Exact-Lag Dense Gauss-Newton HMC** on the converged generic 9D multifidelity surrogate to invert `(M, q, χ_eff, χ_p, e, ι, d_L)` and report the full Gauss-Newton identifiability spectrum.
