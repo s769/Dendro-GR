@@ -40,3 +40,9 @@
   2. Start from a sparse Round-0 generic 9D coarse+fine seed (`10` coarse + `2` fine across `q ∈ [2.0, 4.5]`, 3D tilted spins, `pt_scale ∈ [0.87, 0.96]`, `~300 NH`).
   3. Run 2 closed-loop waves of **posterior-targeted `AutonomousOED`** (`+6` coarse + `2` fine per wave, `~450 NH` total) focused automatically along the data-informed subspace around the noisy event's 9D posterior.
   4. Run **Exact-Lag Dense Gauss-Newton HMC** on the converged generic 9D multifidelity surrogate to invert `(M, q, χ_eff, χ_p, e, ι, d_L)` and report the full Gauss-Newton identifiability spectrum.
+
+---
+
+## Phase 4: Simulated LISA Massive Black Hole Binary Inference (`0` Extra Frontier NH!)
+**Goal:** Leverage exact GR mass-scale invariance (`t ∝ M_tot, f ∝ 1/M_tot`) to reuse our live Frontier **`q = 10..12` eccentric (`tgt_q10_e26`, `tgt_q12_e16`)** and **generic 9D precessing+eccentric (`tgt_prec_ecc`)** `Dendro-GR` waveforms as simulated **LISA Massive Black Hole Binaries** (`M_det ~ 2 × 10⁶ M☉`, `z ~ 1`, `f ∈ [10⁻⁴, 10⁻¹] Hz`, orthogonal `A + E` TDI channels with Robson–Cornish–Liu 2019 LISA PSD, `SNR = 150–300`).
+- **Why this directly amplifies the current `q = 6..12` runs:** At LIGO `SNR ~ 25`, the `5%` higher-mode `(4,4)/(2,1)` dissipation of coarse `L17_14` is near the noise floor, whereas at **LISA `SNR ~ 200`**, both coarse-only `Dendro-GR` and `SEOBNRv5EHM` suffer massive **`> 5σ–20σ` systematic biases** — demonstrating why multifidelity direct-NR accuracy + `Dense Newton-HMC` is strictly necessary for LISA MBHB science!
