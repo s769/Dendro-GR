@@ -1,0 +1,38 @@
+# Live Frontier Exascale `Dendro-GR` Closed-Loop Campaign Plan (`GEO165`)
+
+**Budget:** `15,926 NH` starting (`~15,400 NH` remaining as of 2026-12-12; expires `2027-01-30`).
+**Hardened Frontier MI250X Runner:** [run_live_case.job](file:///ccs/home/srvenkat/Dendro-GR/oed-surrogate/frontier_live_campaign/run_live_case.job) (`FI_MR_CACHE_MONITOR=memhooks`, `MPICH_OFI_NIC_POLICY=GPU`, `MPICH_GPU_IPC_ENABLED=0` for `≥4N`, `CKPT_FREQ=2500`, 30s physics/stability watchdog, automatic post-ringdown `t ≥ t_mrg + 205 M` early-stop `DONE`).
+
+---
+
+## Phase 1: Live Frontier `q = 6..12` Aligned-Spin Eccentric Closed-Loop OED vs. Unbiased Equal-NH Baseline
+**Goal:** Head-to-head live exascale validation beyond the `q = 10` SXS/RIT & `SEOBNRv5EHM` ceiling on two held-out real Frontier `L17_15` fine targets:
+- `tgt_q10_e26` (`q = 10.0, χ₂ = +0.20, pt = 0.86`, **DONE**, `89.5 NH`, `1/r = 0.9952`)
+- `tgt_q12_e16` (`q = 12.0, χ₂ = 0.00, pt = 0.92`, **DONE**, `80.5 NH`, `1/r = 0.9917`)
+
+| Wave | Track A: Ours (`Fused ChannelDIS-GP ⊕ DI-GW-MF-PFN + AutonomousOED`) | Track B: Unbiased Equal-NH Fine-Only Active Baseline | Est. NH | Status |
+| :--- | :--- | :--- | :---: | :--- |
+| **Wave 1 (Round 0)** | `8` coarse (`c01`–`c08`, `L17_14`, `2N`) + `2` nested fine (`f01, f05`, `L17_15`, `8N`) + `2` held-out fine targets | Shares `f01, f05` (`2` fine); Wave 2 adds equal-NH fine baseline runs | `~580 NH` | **11/12 DONE** (`f01` finishing ~12 PM) |
+| **Wave 2 (OED Rd 1)** | `4` coarse + `2` fine selected blindly by Continuous Block-Schur `AutonomousOED` (`~250 NH`) | `3` fine (`L17_15`) selected by Fine-Only GP OED (`~250 NH`) + `2` Wave-1 equalization fine seeds (`fb02, fb08`, `~165 NH`) | `~665 NH` | Ready to launch upon `f01` `DONE` |
+| **Wave 3 (OED Rd 2)** | `4` coarse + `2` fine (`~250 NH`, total Track A ≈ `890 NH`) | `3` fine (`~250 NH`, total Track B ≈ `890 NH` — exact equal-NH!) | `~500 NH` | Follows Wave 2 |
+
+---
+
+## Phase 2: Generic 9D Precessing + Eccentric `DI-GW-MF-PFN` Pretraining (0 Frontier NH, Local MI210)
+**Goal:** Upgrade `DI-GW-MF-PFN` from `x_dim = 7` to generic **9D intrinsic BBH** (`x_dim = 11`: `log q, η, χ₁x, χ₁y, χ₁z, χ₂x, χ₂y, χ₂z, ex, ey, e`), pretrained strictly on synthetic randomized GR universes combining Boyle minimal-rotation $SO(3)$ spin-precession dynamics + eccentric amplitude/phase/higher-mode modulations (~25 min on local MI210, zero real-NR leakage).
+- Extend `Precessing7DSVDBasis` (`transformer_gp.py`) to **all `(ℓ=2, m=-2..+2)` + `(3, ±3)` + `(4, ±4)` co-precessing modes + 3D minimal-rotation frame angles** so fully generic asymmetric precessing + eccentric waveforms are represented losslessly.
+
+---
+
+## Phase 3: Crown-Jewel Capstone — Live Frontier Fully Generic 9D Precessing + Eccentric BBH Inversion
+**Goal:** Demonstrate end-to-end closed-loop `Fused (ChannelDIS-GP ⊕ DI-GW-MF-PFN) + AutonomousOED + Exact-Lag Dense Newton-HMC` Bayesian parameter estimation in a **simultaneously precessing + eccentric high-$q$ regime where NO NR surrogate (`NRSur7dq4`) and NO eccentric EOB model (`SEOBNRv5EHM`) exist**.
+
+- **Held-Out Real Frontier Fine Target (`tgt_prec_ecc`):**
+  - Generic doubly-tilted precessing spins + strong eccentricity at `q = 5.0`:
+    - `q = 5.0`, primary spin `|χ₂| = 0.50` tilted at `θ₂ = 60°, φ₂ = 30°`, secondary spin `|χ₁| = 0.40` tilted at `θ₁ = 75°, φ₁ = 150°`, eccentric momentum `pt_scale = 0.87` (`e ≈ 0.24`).
+  - Note: At `q = 5.0` (`m₁ = 1/6`), `L16_14` coarse (`dx₁/m₁ = 0.0122`, `2N`, `~12 NH`/run) vs `L16_15` fine (`gw-wtol=3.16e-5`, `8N`, `~50 NH`/run) is `2×` faster than `L17` while staying well below the `dx₁/m₁ ≤ 0.0203` stability ceiling!
+- **Blind Closed-Loop 9D Posterior-Targeted OED Inversion (`~600–900 NH` total, < 6% of remaining budget):**
+  1. Inject noisy `H1 + L1` (`SNR = 25`, `M_det = 100 M☉`, inclined `ι = π/3`) strain strictly from `tgt_prec_ecc`.
+  2. Start from a sparse Round-0 generic 9D coarse+fine seed (`10` coarse + `2` fine across `q ∈ [3.5, 6.5]`, 3D tilted spins, `pt_scale ∈ [0.84, 0.94]`, `~220 NH`).
+  3. Run 2 closed-loop waves of **posterior-targeted `AutonomousOED`** (`+6` coarse + `2` fine per wave, `~350 NH` total) focused automatically around the noisy event's 9D posterior.
+  4. Run **Exact-Lag Dense Gauss-Newton HMC** on the converged generic 9D multifidelity surrogate to recover unbiased posteriors & 90% credible intervals on `(M, q, χ_eff, χ_p, e, ι, d_L)` directly from real Frontier `Dendro-GR` waveforms!
