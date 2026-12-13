@@ -37,14 +37,27 @@ fi
 # Generate local.par.toml on Segment 1 once TPID solution is available!
 if [[ ! -f local.par.toml ]]; then
   echo "=== [INIT] Generating local.par.toml from ${TPID_DIR} ==="
-  /ccs/proj/geo165/srvenkat/envs/frontier/h5torch/bin/python3 \
-    /ccs/home/srvenkat/Dendro-GR/oed-surrogate/make_highq_par.py \
-    --out "$CASE_DIR/local.par.toml" \
-    --q "$Q_VAL" --sep 8.0 --chi1 "$CHI1_VAL" --chi2 "$CHI2_VAL" --pt-scale "$PT_SCALE" \
-    --lev-small "$LEV_SMALL" --lev-big "$LEV_BIG" \
-    --gw-wtol "$GW_WTOL" --wtol-max "$WTOL_MAX" \
-    --tend "$T_END" --tpid-prefix "tp_${TPID_TAG}" --tpid-dir "$TPID_DIR" \
-    --remesh-freq 50 --checkpt-freq "$CKPT_FREQ"
+  if [[ -n "${CHI1_X:-}" ]]; then
+    # Generic 9D Precessing + Eccentric (Phase 3): 3D tilted spin vectors + custom sep D0!
+    /ccs/proj/geo165/srvenkat/envs/frontier/h5torch/bin/python3 \
+      /ccs/home/srvenkat/Dendro-GR/oed-surrogate/frontier_live_campaign/make_generic9d_par.py \
+      --out "$CASE_DIR/local.par.toml" \
+      --q "$Q_VAL" --sep "${SEP_VAL:-10.5}" \
+      --chi1 "$CHI1_X" "$CHI1_Y" "$CHI1_Z" --chi2 "$CHI2_X" "$CHI2_Y" "$CHI2_Z" \
+      --pt-scale "$PT_SCALE" --lev-small "$LEV_SMALL" --lev-big "$LEV_BIG" \
+      --gw-wtol "$GW_WTOL" --wtol-max "$WTOL_MAX" \
+      --tend "$T_END" --tpid-prefix "tp_${TPID_TAG}" --tpid-dir "$TPID_DIR" \
+      --remesh-freq 50 --checkpt-freq "$CKPT_FREQ"
+  else
+    /ccs/proj/geo165/srvenkat/envs/frontier/h5torch/bin/python3 \
+      /ccs/home/srvenkat/Dendro-GR/oed-surrogate/make_highq_par.py \
+      --out "$CASE_DIR/local.par.toml" \
+      --q "$Q_VAL" --sep "${SEP_VAL:-8.0}" --chi1 "$CHI1_VAL" --chi2 "$CHI2_VAL" --pt-scale "$PT_SCALE" \
+      --lev-small "$LEV_SMALL" --lev-big "$LEV_BIG" \
+      --gw-wtol "$GW_WTOL" --wtol-max "$WTOL_MAX" \
+      --tend "$T_END" --tpid-prefix "tp_${TPID_TAG}" --tpid-dir "$TPID_DIR" \
+      --remesh-freq 50 --checkpt-freq "$CKPT_FREQ"
+  fi
   ln -sf "${TPID_DIR}/tp_${TPID_TAG}_tpid_sol.bin" "${CASE_DIR}/tp_${TPID_TAG}_tpid_sol.bin"
 fi
 
