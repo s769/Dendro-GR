@@ -65,7 +65,7 @@ def write_generic9d_par(
     out_path, q, chi1_vec, chi2_vec, pt_scale=0.90, sep=10.5,
     lev_small=15, lev_big=14, gw_wtol=1e-4, wtol_max=1e-4,
     tend=750.0, tpid_prefix="tp_prec9d", tpid_dir=None,
-    tpid_n=(80, 96, 16), remesh_freq=50, checkpt_freq=2500,
+    tpid_n=(64, 72, 16), remesh_freq=50, checkpt_freq=2500,
 ):
     m2._C_PT = mhq._C_PT
     m2._C_PR = mhq._C_PR
@@ -135,15 +135,19 @@ def write_generic9d_par(
         "BSSN_BH2": bh2_str,
         "BSSN_BH1_MAX_LEV": str(lev_small),
         "BSSN_BH2_MAX_LEV": str(lev_big),
-        "BSSN_MAXDEPTH": str(max_lev + 2),
+        "BSSN_MAXDEPTH": str(max_lev),
         "BSSN_BH1_AMR_R": m2.fmt_f(amr_r1),
+        "BSSN_BH1_CONSTRAINT_R": m2.fmt_f(amr_r1),
         "BSSN_BH2_AMR_R": m2.fmt_f(amr_r2),
+        "BSSN_BH2_CONSTRAINT_R": m2.fmt_f(amr_r2),
         "BSSN_RK_TIME_END": m2.fmt_f(tend),
         "BSSN_REMESH_TEST_FREQ": str(remesh_freq),
         "BSSN_CHECKPT_FREQ": str(checkpt_freq),
         "BSSN_RESTORE_SOLVER": "0",
         "BSSN_IO_OUTPUT_FREQ": "0",
         "BSSN_GW_EXTRACT_FREQ": str(gwf),
+        "BSSN_GW_NUM_LMODES": "3",
+        "BSSN_GW_L_MODES": "[ 2, 3, 4 ]",
         "BSSN_GW_REFINE_WTOL": m2.fmt_f(gw_wtol),
         "BSSN_WAVELET_TOL_MAX": m2.fmt_f(wtol_max),
         "TPID_PAR_B": m2.fmt_f(b),
@@ -155,6 +159,7 @@ def write_generic9d_par(
         "TPID_NPOINTS_B": str(tpid_n[1]),
         "TPID_NPOINTS_PHI": str(tpid_n[2]),
         "TPID_NEWTON_TOL": "1e-11",
+        "TPID_ADM_TOL": "1e-10",
         "TPID_FILEPREFIX": f'"{tpid_prefix}"',
     }
     for k, v in updates.items():
@@ -183,7 +188,7 @@ def main():
     ap.add_argument("--tend", type=float, default=750.0)
     ap.add_argument("--tpid-prefix", required=True)
     ap.add_argument("--tpid-dir", default=None)
-    ap.add_argument("--tpid-n", default="80,96,16")
+    ap.add_argument("--tpid-n", default="64,72,16")
     ap.add_argument("--remesh-freq", type=int, default=50)
     ap.add_argument("--checkpt-freq", type=int, default=2500)
     a = ap.parse_args()

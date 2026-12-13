@@ -26,7 +26,7 @@ mkdir -p \"\$d/aeh\" \"\$d/bah\" \"\$d/cp\" \"\$d/dat\" \"\$d/vtu\"
 /ccs/proj/geo165/srvenkat/envs/frontier/h5torch/bin/python3 '${CDIR}/make_generic9d_par.py' \
   --out \"\$d/tpid.par.toml\" --q 3.0 --sep 10.5 --pt-scale 0.90 \
   --chi1 ${CHI1_X} ${CHI1_Y} ${CHI1_Z} --chi2 ${CHI2_X} ${CHI2_Y} ${CHI2_Z} \
-  --lev-small 15 --lev-big 14 --tend 1.0 --tpid-prefix tp_tgt_prec_ecc --tpid-n 80,96,16
+  --lev-small 15 --lev-big 14 --tend 1.0 --tpid-prefix tp_tgt_prec_ecc --tpid-n 64,72,16
 cd \"\$d\"
 export OMP_NUM_THREADS=56 TP_OMP_THREADS=56
 srun --exact -N 1 -n 1 -c 56 --gpus=0 \"\${DENDRO_BUILD}/BSSN_GR/tpid\" tpid.par.toml 56 > tpid.log 2>&1
