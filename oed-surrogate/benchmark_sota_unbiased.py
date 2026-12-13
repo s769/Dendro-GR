@@ -64,7 +64,7 @@ class MultiChannelFineGP:
         self.blocks = []
 
     def fit(self, X, Y):
-        self.blocks = [FineOnlyGP().fit(X, Y[:, a:b]) for a, b in self.slices]
+        self.blocks = [FineOnlyGP().fit(X, Y[:, a:b], mode_energy=self.mode_energy[a:b]) for a, b in self.slices]
         return self
 
     def predict(self, X_te):

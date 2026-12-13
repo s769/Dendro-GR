@@ -115,29 +115,36 @@ def psi4_to_strain_ffi(t, rpsi4, f0=0.018):
 
 
 def extract_multimode_waveform(run_dir: Path, u_grid: np.ndarray, use_strain: bool = True):
-    """Extract aligned 4-mode [(2,2),(2,1),(3,3),(4,4)] waveform on uniform u = t - t_pk22 grid."""
+    """Extract aligned 4-mode [(2,2),(2,1),(3,3),(4,4)] waveform on uniform u = t - t_pk(|h_22|) grid.
+    Uses sub-sample parabolic peak of |h_22| (exact SXS/NRSur convention, +-0.03M repeatability!)
+    and canonical Z_2 odd-m phase alignment (Im(h_{2,1}(u=0)) >= 0)."""
     t22, p22 = load_psi4_mode(run_dir, 2, 2, r_col=7)
-    # Find post-junk merger peak at r=100M (junk ends before t=125M)
-    m_post = t22 > 130.0
-    t_pk = float(t22[m_post][np.argmax(np.abs(p22[m_post]))])
+    t_unif = np.arange(110.0, float(t22[-1]), 0.25)
+    z22 = np.interp(t_unif, t22, p22.real) + 1j * np.interp(t_unif, t22, p22.imag)
+    ramp = np.clip((t_unif - 115.0) / 15.0, 0.0, 1.0)
+    win_r = 0.5 * (1.0 - np.cos(np.pi * ramp))
+    z22 *= win_r
+    h22 = psi4_to_strain_ffi(t_unif, z22, f0=0.018)
+    m_post = t_unif > 140.0
+    amp = np.abs(h22) if use_strain else np.abs(z22)
+    ip = int(np.where(m_post)[0][np.argmax(amp[m_post])])
+    if 0 < ip < len(amp) - 1:
+        y0, y1, y2 = amp[ip - 1], amp[ip], amp[ip + 1]
+        dx = 0.5 * (y0 - y2) / (y0 - 2.0 * y1 + y2 + 1e-30)
+        t_pk = float(t_unif[ip] + np.clip(dx, -0.5, 0.5) * 0.25)
+    else:
+        t_pk = float(t_unif[ip])
 
-    # Interpolate each mode onto a generous uniform grid first for clean FFI, then slice u_grid
-    u_full = np.arange(-120.0, 90.0, 0.5)
-    t_full = t_pk + u_full
+    t_eval = t_pk + u_grid
     H_psi4 = np.zeros((4, len(u_grid)), dtype=np.complex128)
     H_str = np.zeros((4, len(u_grid)), dtype=np.complex128)
-    i0 = int(np.argmin(np.abs(u_full - u_grid[0])))
-    i1 = i0 + len(u_grid)
 
     for k, (ell, m) in enumerate(MODES):
         tk, pk = load_psi4_mode(run_dir, ell, m, r_col=7)
-        zf = np.interp(t_full, tk, pk.real, left=0.0, right=0.0) + 1j * np.interp(t_full, tk, pk.imag, left=0.0, right=0.0)
-        # Zero out early junk radiation (t < 120M) cleanly with short cosine ramp
-        ramp = np.clip((t_full - 115.0) / 15.0, 0.0, 1.0)
-        zf *= 0.5 * (1.0 - np.cos(np.pi * ramp))
-        H_psi4[k] = zf[i0:i1]
-        hf = psi4_to_strain_ffi(t_full, zf, f0=0.018 * (m / 2.0))
-        H_str[k] = hf[i0:i1]
+        zf = (np.interp(t_unif, tk, pk.real, left=0.0, right=0.0) + 1j * np.interp(t_unif, tk, pk.imag, left=0.0, right=0.0)) * win_r
+        hf = psi4_to_strain_ffi(t_unif, zf, f0=0.018 * (m / 2.0))
+        H_psi4[k] = np.interp(t_eval, t_unif, zf.real, left=0.0, right=0.0) + 1j * np.interp(t_eval, t_unif, zf.imag, left=0.0, right=0.0)
+        H_str[k] = np.interp(t_eval, t_unif, hf.real, left=0.0, right=0.0) + 1j * np.interp(t_eval, t_unif, hf.imag, left=0.0, right=0.0)
 
     # Align overall orbital phase at u = 0 so phi_22(u=0) = 0 cleanly!
     # CRITICAL NR convention (Boyle/Varma NRSur): dividing angle(h22) in (-pi,pi] by 2 leaves
@@ -222,7 +229,7 @@ def build_and_run(allow_partial=False):
     print(f"LIVE FRONTIER q=6..12 MULTIFIDELITY SURROGATE & AUTONOMOUS OED DRIVER (device={device})")
     print("=" * 114)
 
-    u_grid = np.arange(-55.0, 60.0, 0.5)  # 230 samples, du=0.5M, 100% post-junk common window across all q=6..12, merger peak at u=0!
+    u_grid = np.arange(-48.0, 58.0, 0.5)  # 212 samples, du=0.5M, 100% post-junk common window around exact |h_22| peak (u=0)!
     nh_map = query_sacct_nh()
 
     records = []
@@ -341,11 +348,12 @@ def build_and_run(allow_partial=False):
                 mu_z, sd_z = mdl.predict(Xt[ti : ti + 1])
             H_hat = b_use.decode(mu_z)[0]
             pm, mm_4m = multimode_mismatch(H_hat, r["H_str"], du=0.5, iota=math.pi / 3.0)
+            amp_err_pct = 100.0 * (float(np.linalg.norm(H_hat[0])) / max(float(np.linalg.norm(r["H_str"][0])), 1e-20) - 1.0)
             print(
-                f"    {mname:38s} | 4-Mode(pi/3)={mm_4m:.3e} | "
+                f"    {mname:38s} | 4M(pi/3)={mm_4m:.3e} | dA={amp_err_pct:+5.1f}% | "
                 f"(2,2)={pm['(2,2)']:.3e} (3,3)={pm['(3,3)']:.3e} (4,4)={pm['(4,4)']:.3e} (2,1)={pm['(2,1)']:.3e}"
             )
-            eval_out[r["name"]][mname] = {"mm_4mode": mm_4m, "per_mode": pm}
+            eval_out[r["name"]][mname] = {"mm_4mode": mm_4m, "amp_err_pct": amp_err_pct, "per_mode": pm}
 
     # -----------------------------------------------------------------------
     # Continuous 3D Posterior-Weighted Block-Schur AutonomousOED (ZERO Target Leakage!)

@@ -37,9 +37,8 @@ def est_tend(q, chi2, pt):
 
 
 def est_nsegs(tier, pt):
-    if tier == "coarse":
-        return 10 if pt < 0.90 else 14
-    return 12 if pt < 0.90 else 16
+    # Queue 6 backfill-fast 1h segments initially (stays cleanly under Frontier's 100-job per-user submit limit!)
+    return 6
 
 
 def main():
@@ -140,28 +139,30 @@ def main():
         '    specB="${CONFIGS[$((pair + 1))]}"',
         '    tagB="${specB%%:*}"',
         "  fi",
-        '  srun --exact -N 1 -n 1 -c 56 --gpus=0 bash -lc "',
+        "  srun --exact -N 1 -n 1 -c 56 --gpus=0 bash -lc '",
+        '    TPDIR="$1"; TPID_BIN="$2"; tagA="$3"; tagB="$4"',
         "    source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh >/dev/null",
         "    run_one() {",
-        '      local tag=\\"$1\\"',
-        "      local d='${TPDIR}/'\\${tag}",
-        '      if [[ -f \\"${d}/tp_${tag}_tpid_sol.bin\\" ]] && grep -q \'Bare masses:\' \\"${d}/tpid.log\\" 2>/dev/null; then',
-        '        echo \\"  [skip] ${tag} already solved\\"; return 0',
+        '      local tag="$1"',
+        '      local d="${TPDIR}/${tag}"',
+        '      if [[ -f "${d}/tp_${tag}_tpid_sol.bin" ]] && grep -q "Bare masses:" "${d}/tpid.log" 2>/dev/null; then',
+        '        echo "  [skip] ${tag} already solved"; return 0',
         "      fi",
-        '      cd \\"$d\\"',
-        "      env OMP_NUM_THREADS=28 TP_OMP_THREADS=28 '${TPID_BIN}' tpid.par.toml 28 > tpid.log 2>&1",
-        "      local rc=\\$?",
-        "      local res=\\$(grep -E 'Bare masses:|ADM mass' tpid.log | tail -n 3 | tr '\\n' ' ')",
-        '      echo \\"  [done] ${tag} rc=${rc} size=$(du -h tp_${tag}_tpid_sol.bin 2>/dev/null | awk \'{print \\$1}\') | ${res}\\"',
-        "      return \\$rc",
+        '      cd "$d"',
+        '      env OMP_NUM_THREADS=28 TP_OMP_THREADS=28 "${TPID_BIN}" tpid.par.toml 28 > tpid.log 2>&1',
+        "      local rc=$?",
+        '      local res=$(grep -E "Bare masses:|ADM mass" tpid.log | tail -n 3 | tr "\\n" " ")',
+        '      local sz=$(du -h "tp_${tag}_tpid_sol.bin" 2>/dev/null | cut -f1)',
+        '      echo "  [done] ${tag} rc=${rc} size=${sz} | ${res}"',
+        "      return $rc",
         "    }",
-        "    run_one '${tagA}' & p1=\\$!",
-        "    p2=''",
-        "    if [[ -n '${tagB}' ]]; then run_one '${tagB}' & p2=\\$!; fi",
-        "    f=0; wait \\$p1 || f=\\$((f+1))",
-        "    if [[ -n \\$p2 ]]; then wait \\$p2 || f=\\$((f+1)); fi",
-        "    exit \\$f",
-        '  " &',
+        '    run_one "$tagA" & p1=$!',
+        '    p2=""',
+        '    if [[ -n "$tagB" ]]; then run_one "$tagB" & p2=$!; fi',
+        "    f=0; wait $p1 || f=$((f+1))",
+        '    if [[ -n "$p2" ]]; then wait $p2 || f=$((f+1)); fi',
+        "    exit $f",
+        "  ' _ \"${TPDIR}\" \"${TPID_BIN}\" \"${tagA}\" \"${tagB}\" &",
         "  PIDS+=($!)",
         "done",
         "",

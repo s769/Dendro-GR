@@ -72,15 +72,20 @@ class FineOnlyGP:
         self.ls = 2.0
         self.noise = 1e-3
 
-    def fit(self, X_f, Y_f):
+    def fit(self, X_f, Y_f, mode_energy=None):
         self.mu_x = X_f.mean(0, keepdims=True)
         self.sd_x = np.maximum(X_f.std(0, keepdims=True), 0.15)
         self.Xf_n = (X_f - self.mu_x) / self.sd_x
         self.Yf = Y_f.copy()
         n = len(X_f)
+        if mode_energy is not None and len(mode_energy) == Y_f.shape[1]:
+            w_m = np.asarray(mode_energy, dtype=np.float64)
+            w_m = w_m / (np.sum(w_m) + 1e-30)
+        else:
+            w_m = None
         best_s = 1e30
         best_p = (2.0, 1e-2)
-        for ls in (0.7, 1.4, 2.5, 4.5, 8.0, 14.0):
+        for ls in (0.7, 1.4, 2.5, 4.5, 8.0, 14.0, 24.0):
             K = matern52(self.Xf_n, self.Xf_n, ls)
             for nv in (1e-5, 3e-4, 3e-3, 3e-2, 1.5e-1):
                 try:
@@ -88,7 +93,7 @@ class FineOnlyGP:
                     Kinv = np.linalg.solve(L.T, np.linalg.solve(L, np.eye(n)))
                     alpha = Kinv @ self.Yf
                     loo = alpha / np.maximum(np.diag(Kinv)[:, None], 1e-12)
-                    sc = float(np.mean(loo ** 2))
+                    sc = float(np.mean(np.sum((loo ** 2) * w_m[None, :], axis=1))) if w_m is not None else float(np.mean(loo ** 2))
                     if sc < best_s:
                         best_s = sc
                         best_p = (ls, nv)
@@ -160,11 +165,17 @@ class MFCoKrigingGP:
         self.Yc = Y_c.copy()
         self.Yf = Y_f.copy()
 
-        # Step 1: Tune coarse kernel k_c on (X_c, Y_c) via exact analytic LOO-CV
+        # Step 1: Tune coarse kernel k_c on (X_c, Y_c) via exact energy-weighted analytic LOO-CV
         nc = len(X_c)
+        me_attr = getattr(self, "mode_energy", None)
+        if me_attr is not None and len(me_attr) == Y_c.shape[1]:
+            w_m = np.asarray(me_attr, dtype=np.float64)
+            w_m = w_m / (np.sum(w_m) + 1e-30)
+        else:
+            w_m = None
         best_sc = 1e30
         best_pc = (2.5, 1e-3)
-        for ls in (0.8, 1.5, 2.5, 4.5, 8.0, 14.0):
+        for ls in (0.8, 1.5, 2.5, 4.5, 8.0, 14.0, 24.0):
             Kc = matern52(self.Xc_n, self.Xc_n, ls)
             for nv in (1e-5, 3e-4, 3e-3, 3e-2):
                 try:
@@ -172,7 +183,7 @@ class MFCoKrigingGP:
                     Kinv = np.linalg.solve(L.T, np.linalg.solve(L, np.eye(nc)))
                     alpha = Kinv @ self.Yc
                     loo = alpha / np.maximum(np.diag(Kinv)[:, None], 1e-12)
-                    sc = float(np.mean(loo ** 2))
+                    sc = float(np.mean(np.sum((loo ** 2) * w_m[None, :], axis=1))) if w_m is not None else float(np.mean(loo ** 2))
                     if sc < best_sc:
                         best_sc = sc
                         best_pc = (ls, nv)
@@ -201,7 +212,7 @@ class MFCoKrigingGP:
 
         best_sd = 1e30
         best_pd = (3.5, 1e-2)
-        for ls in (1.0, 2.0, 4.0, 8.0, 16.0):
+        for ls in (1.0, 2.0, 4.0, 8.0, 16.0, 24.0):
             Kd = matern52(self.Xf_n, self.Xf_n, ls)
             for nv in (1e-4, 3e-3, 3e-2, 1.5e-1, 0.5):
                 try:
@@ -209,7 +220,7 @@ class MFCoKrigingGP:
                     Kinv = np.linalg.solve(L.T, np.linalg.solve(L, np.eye(nf)))
                     a = Kinv @ Delta
                     loo = a / np.maximum(np.diag(Kinv)[:, None], 1e-12)
-                    sc = float(np.mean(loo ** 2))
+                    sc = float(np.mean(np.sum((loo ** 2) * w_m[None, :], axis=1))) if w_m is not None else float(np.mean(loo ** 2))
                     if sc < best_sd:
                         best_sd = sc
                         best_pd = (ls, nv)
