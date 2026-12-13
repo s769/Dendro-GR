@@ -28,7 +28,8 @@ mkdir -p \"\$d/aeh\" \"\$d/bah\" \"\$d/cp\" \"\$d/dat\" \"\$d/vtu\"
   --chi1 ${CHI1_X} ${CHI1_Y} ${CHI1_Z} --chi2 ${CHI2_X} ${CHI2_Y} ${CHI2_Z} \
   --lev-small 15 --lev-big 14 --tend 1.0 --tpid-prefix tp_tgt_prec_ecc --tpid-n 80,96,16
 cd \"\$d\"
-srun --exact -N 1 -n 1 -c 56 --gpus=0 env OMP_NUM_THREADS=56 TP_OMP_THREADS=56 \"\${DENDRO_BUILD}/BSSN_GR/tpid\" tpid.par.toml 56 > tpid.log 2>&1
+export OMP_NUM_THREADS=56 TP_OMP_THREADS=56
+srun --exact -N 1 -n 1 -c 56 --gpus=0 \"\${DENDRO_BUILD}/BSSN_GR/tpid\" tpid.par.toml 56 > tpid.log 2>&1
 grep -E 'Bare masses:|ADM mass|Newton' tpid.log | tail -n 12
 ls -lh tp_tgt_prec_ecc_tpid_sol.bin
 ")
