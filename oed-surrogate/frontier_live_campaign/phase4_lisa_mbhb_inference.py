@@ -460,35 +460,42 @@ def main():
 
     ic = [i for i, r in enumerate(roles) if r == "coarse"]
     ifi = [i for i, r in enumerate(roles) if r == "fine"]
+    ifb = [i for i, (n, r) in enumerate(zip(names, roles)) if r == "fine_base" or n in ("f01_q6_e12_s0", "f05_q9_e28_s0")]
     it = names.index(a.target)
 
     print("=" * 114)
     print(f"PHASE 4: SIMULATED LISA MBHB A+E TDI INFERENCE ON LIVE FRONTIER TARGET '{a.target}' (0 EXTRA FRONTIER NH!)")
-    print(f"  M_det = {a.mass:.2e} M_sun | iota = 60 deg | Coherent LISA A+E SNR = {a.snr:.0f} | Train: {len(ic)}c + {len(ifi)}f")
+    print(f"  M_det = {a.mass:.2e} M_sun | iota = 60 deg | Coherent LISA A+E SNR = {a.snr:.0f} | Track A: {len(ic)}c+{len(ifi)}f | Track B: {len(ifb)}f")
     print("=" * 114)
 
-    # Slice to clean common post-junk window u in [-55, +55] M where EVERY run in q=6..12 is 100% nonzero & smooth!
-    m_u = (u_grid >= -55.0) & (u_grid <= 55.0)
+    # Slice to clean common post-junk window u in [-48, +55] M where EVERY run in q=6..12 is 100% nonzero & smooth!
+    m_u = (u_grid >= -48.0) & (u_grid <= 55.0)
     u_c = u_grid[m_u]
     H_c = H_str[:, :, m_u]
     ipk0 = int(np.argmin(np.abs(u_c)))
 
-    # Strict zero-target-leakage SVD basis fit ONLY on training runs, pinned at exact u=0 (ipk0)!
+    # Strict zero-target-leakage & zero-cross-track-leakage SVD bases:
     basis = MultiModeEccSVDBasis(k_a=8, k_p=8, k_hm=10, ipk_u0=ipk0).fit(np.vstack([H_c[ic], H_c[ifi]]))
     slices = [(0, basis.ka), (basis.ka, basis.ka + basis.kp), (basis.ka + basis.kp, basis.ka + basis.kp + basis.kh)]
     Yc = basis.encode(H_c[ic]); Yf = basis.encode(H_c[ifi])
     Xc = feat7[ic]; Xf = feat7[ifi]
 
     m_co = MultiChannelFineGP(slices, basis.mode_energy).fit(Xc, Yc)
+    m_mfgp = MultiChannelMFGP(slices, basis.mode_energy).fit(Xc, Yc, Xf, Yf)
     pfn_model = load_pretrained_pfn(DINO_CKPT, device=device)
     m_fused = FusedGPMFPFN(pfn_model, slices, basis.mode_energy, device=device).fit(Xc, Yc, Xf, Yf)
+
+    # Track B (Hermetically Isolated Equal-NH Fine-Only Active GP Baseline):
+    basis_fb = MultiModeEccSVDBasis(k_a=min(8, len(ifb)), k_p=min(8, len(ifb)), k_hm=min(10, len(ifb)), ipk_u0=ipk0).fit(H_c[ifb])
+    slices_fb = [(0, basis_fb.ka), (basis_fb.ka, basis_fb.ka + basis_fb.kp), (basis_fb.ka + basis_fb.kp, basis_fb.ka + basis_fb.kp + basis_fb.kh)]
+    m_fb = MultiChannelFineGP(slices_fb, basis_fb.mode_energy).fit(feat7[ifb], basis_fb.encode(H_c[ifb]))
 
     # Build LISA A+E TDI observation strictly from held-out real Frontier L17_15 fine waveform!
     like = LISAAETDILikelihood(
         u_c, H_c[it], M_det_true=a.mass, iota_true=math.pi / 3.0, phi0_true=0.6,
-        target_snr=a.snr, u_lo=-55.0, u_hi=55.0, noise_seed=4242, zero_noise=a.zero_noise,
+        target_snr=a.snr, u_lo=-48.0, u_hi=55.0, noise_seed=4242, zero_noise=a.zero_noise,
     )
-    print(f"Injected LISA MBHB: dL_true = {like.dL_true:.2f} Gpc (z ~ 1.7) | u_window = [-55.0, +55.0]M | SNR_AE = {like.snr_true:.1f}")
+    print(f"Injected LISA MBHB: dL_true = {like.dL_true:.2f} Gpc (z ~ 1.7) | u_window = [-48.0, +55.0]M | SNR_AE = {like.snr_true:.1f}")
 
     # Quick analytical bias diagnostic for SEOBNRv5EHM at LISA SNR=200 (Delta_chi2 ~ 2 * SNR^2 * M!)
     m_eob_ref = 6.94e-2 if a.target == "tgt_q10_e26" else 3.39e-2
@@ -502,13 +509,18 @@ def main():
 
     res = {
         "target": a.target, "M_det": a.mass, "dL_true_Gpc": like.dL_true, "snr": like.snr_true,
-        "n_coarse": len(ic), "n_fine": len(ifi), "seobnr_ref_dchi2": dchi2_eob,
+        "n_coarse": len(ic), "n_fine": len(ifi), "n_fine_trackB": len(ifb), "seobnr_ref_dchi2": dchi2_eob,
         "models": {},
     }
-    for name, mod in [("Coarse-Only L17_14 GP", m_co), ("Fused GP (+) DI-GW-MF-PFN", m_fused)]:
-        res["models"][name] = run_lisa_dense_gn_inference(mod, basis, like, th_true8, lo8, hi8, label=name)
+    for name, mod, bas in [
+        ("Coarse-Only L17_14 GP", m_co, basis),
+        ("Track B Fine-Only GP (Equal-NH)", m_fb, basis_fb),
+        ("Track A 2T MF-GP (ChannelDIS)", m_mfgp, basis),
+        ("Track A Fused GP (+) DI-GW-MF-PFN", m_fused, basis),
+    ]:
+        res["models"][name] = run_lisa_dense_gn_inference(mod, bas, like, th_true8, lo8, hi8, label=name)
 
-    out_p = PROOT / f"phase4_lisa_{a.target}_c{len(ic)}f{len(ifi)}.json"
+    out_p = PROOT / f"phase4_lisa_{a.target}_c{len(ic)}f{len(ifi)}_fb{len(ifb)}.json"
     out_p.write_text(json.dumps(res, indent=2))
     print(f"\nSaved Phase 4 LISA MBHB inference results -> {out_p}")
 

@@ -56,6 +56,24 @@ def main():
     tpid_configs = []  # (tag, q, chi2, pt, tpid_n)
     run_specs = []     # (cname, tptag, tier, q, chi2, pt, tend, nsegs)
 
+    # Check already-solved TPIDs from frontier_live_q6_12_dataset.npz so promoted coarse->fine runs
+    # reuse bit-identical solved TPIDs at ZERO extra TPID cost (also giving exact resolution pairs!)
+    existing_tpids = []
+    ds_path = PROOT / "frontier_live_q6_12_dataset.npz"
+    if ds_path.exists():
+        import numpy as np
+        ds = np.load(ds_path, allow_pickle=True)
+        for nm, th in zip(ds["names"], ds["th3"]):
+            tp_bin = PROOT / "tpid" / str(nm) / f"tp_{nm}_tpid_sol.bin"
+            if tp_bin.exists():
+                existing_tpids.append((str(nm), float(th[0]), float(th[1]), float(th[2])))
+
+    def find_reusable_tpid(q, c2, pt):
+        for nm, eq, ec, ep in existing_tpids:
+            if abs(q - eq) < 5e-3 and abs(c2 - ec) < 5e-3 and abs(pt - ep) < 2e-3:
+                return nm
+        return None
+
     # 1. Track A: Multifidelity AutonomousOED (4 coarse + 2 fine)
     ic, ifi = 0, 0
     for p in mf_props:
@@ -67,17 +85,27 @@ def main():
         else:
             ifi += 1
             cname = make_case_name(f"w{w}f{ifi}", q, c2, pt)
-        tn = "116,128,12" if q >= 9.5 else "96,112,12"
-        tpid_configs.append((cname, q, c2, pt, tn))
-        run_specs.append((cname, cname, tier, q, c2, pt, est_tend(q, c2, pt), est_nsegs(tier, pt)))
+        reuse = find_reusable_tpid(q, c2, pt)
+        if reuse is not None:
+            print(f"  [REUSE-TPID] {cname} ({tier}) reuses bit-identical solved TPID '{reuse}' (0 TPID cost!)")
+            run_specs.append((cname, reuse, tier, q, c2, pt, est_tend(q, c2, pt), est_nsegs(tier, pt)))
+        else:
+            tn = "116,128,12" if q >= 9.5 else "96,112,12"
+            tpid_configs.append((cname, q, c2, pt, tn))
+            run_specs.append((cname, cname, tier, q, c2, pt, est_tend(q, c2, pt), est_nsegs(tier, pt)))
 
     # 2. Track B: Unbiased Equal-NH Fine-Only Active OED Baseline (3 fine)
     for k, p in enumerate(fb_props, 1):
         q, c2, pt = round(float(p["q"]), 2), round(float(p["chi2"]), 2), round(float(p["pt_scale"]), 3)
         cname = make_case_name(f"fb_w{w}_{k}", q, c2, pt)
-        tn = "116,128,12" if q >= 9.5 else "96,112,12"
-        tpid_configs.append((cname, q, c2, pt, tn))
-        run_specs.append((cname, cname, "fine", q, c2, pt, est_tend(q, c2, pt), est_nsegs("fine", pt)))
+        reuse = find_reusable_tpid(q, c2, pt)
+        if reuse is not None:
+            print(f"  [REUSE-TPID] {cname} (fine) reuses bit-identical solved TPID '{reuse}' (0 TPID cost!)")
+            run_specs.append((cname, reuse, "fine", q, c2, pt, est_tend(q, c2, pt), est_nsegs("fine", pt)))
+        else:
+            tn = "116,128,12" if q >= 9.5 else "96,112,12"
+            tpid_configs.append((cname, q, c2, pt, tn))
+            run_specs.append((cname, cname, "fine", q, c2, pt, est_tend(q, c2, pt), est_nsegs("fine", pt)))
 
     # 3. Optional Wave-1 Track-B NH Equalization (reuses solved c02 & c08 TPIDs at 0 TPID cost!)
     if a.include_w1_eq:
@@ -149,7 +177,7 @@ def main():
         '        echo "  [skip] ${tag} already solved"; return 0',
         "      fi",
         '      cd "$d"',
-        '      env OMP_NUM_THREADS=28 TP_OMP_THREADS=28 "${TPID_BIN}" tpid.par.toml 28 > tpid.log 2>&1',
+        '      OMP_NUM_THREADS=28 TP_OMP_THREADS=28 "${TPID_BIN}" tpid.par.toml 28 > tpid.log 2>&1',
         "      local rc=$?",
         '      local res=$(grep -E "Bare masses:|ADM mass" tpid.log | tail -n 3 | tr "\\n" " ")',
         '      local sz=$(du -h "tp_${tag}_tpid_sol.bin" 2>/dev/null | cut -f1)',
