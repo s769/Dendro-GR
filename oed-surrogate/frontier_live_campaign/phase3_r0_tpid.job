@@ -1,0 +1,79 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dgr_p3_r0_tpid
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/oed_live_frontier_prec9d/logs/p3_r0_tpid-%j.out
+#SBATCH -t 0:45:00
+#SBATCH -p batch
+#SBATCH -N 5
+
+set -euo pipefail
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+ulimit -c 0 2>/dev/null || true
+
+PROOT="/lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/oed_live_frontier_prec9d"
+TPDIR="${PROOT}/tpid"
+mkdir -p "$TPDIR" "${PROOT}/runs" "${PROOT}/logs"
+TPID_BIN="${DENDRO_BUILD}/BSSN_GR/tpid"
+GEN_PY="/ccs/home/srvenkat/Dendro-GR/oed-surrogate/frontier_live_campaign/make_generic9d_par.py"
+PY="/ccs/proj/geo165/srvenkat/envs/frontier/h5torch/bin/python3"
+
+echo "=== Phase 3 Generic 9D Round-0 TPID Solve (10 cases on 5N, job ${SLURM_JOB_ID}) ==="
+t0=$(date +%s)
+
+CONFIGS=(
+  "p3c01_q1p99_pt937|1.99|10.5|0.937|-0.091719 -0.190578 -0.249393|-0.018721 -0.357221 0.014367"
+  "p3c02_q2p06_pt878|2.06|10.5|0.878|0.107813 -0.152834 0.051518|0.379916 -0.381245 -0.147241"
+  "p3c03_q2p37_pt943|2.37|10.5|0.943|-0.188122 0.173594 0.138407|0.013494 0.644194 0.255110"
+  "p3c04_q2p57_pt928|2.57|10.5|0.928|-0.007670 -0.091337 -0.071097|0.313013 0.114546 -0.226520"
+  "p3c05_q2p77_pt914|2.77|10.5|0.914|0.198851 -0.120903 0.011382|-0.094578 -0.158656 0.255163"
+  "p3c06_q2p82_pt922|2.82|10.5|0.922|-0.006913 0.062617 0.044275|-0.148569 0.053488 -0.216541"
+  "p3c07_q3p05_pt897|3.05|10.5|0.897|0.240764 0.050737 0.311556|-0.261136 0.416286 -0.074319"
+  "p3c08_q3p25_pt901|3.25|10.5|0.901|-0.319634 -0.089845 -0.165539|-0.524713 -0.168467 -0.290559"
+  "p3c09_q3p42_pt889|3.42|10.5|0.889|-0.131733 0.041030 -0.002649|0.408424 -0.176741 0.382782"
+  "p3c10_q3p71_pt949|3.71|10.5|0.949|0.116974 0.210161 -0.084701|0.259512 0.336983 0.130848"
+)
+
+for cfg in "${CONFIGS[@]}"; do
+  IFS='|' read -r tag q sep pt c1s c2s <<< "$cfg"
+  d="${TPDIR}/${tag}"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  if [[ -f "$d/tp_${tag}_tpid_sol.bin" ]]; then continue; fi
+  "$PY" "$GEN_PY" --out "$d/tpid.par.toml" --q "$q" --sep "$sep" --pt-scale "$pt" \
+    --chi1 $c1s --chi2 $c2s --lev-small 15 --lev-big 14 --tend 1.0 \
+    --tpid-prefix "tp_${tag}" --tpid-n 64,72,16
+done
+
+PIDS=()
+for (( i=0; i<${#CONFIGS[@]}; i+=2 )); do
+  tagA="${CONFIGS[$i]%%|*}"
+  tagB=""
+  if (( i + 1 < ${#CONFIGS[@]} )); then tagB="${CONFIGS[$((i+1))]%%|*}"; fi
+  srun --exact -N 1 -n 1 -c 56 --gpus=0 bash -lc '
+    TPDIR="$1"; TPID_BIN="$2"; tagA="$3"; tagB="$4"
+    run_one() {
+      local tag="$1"
+      local d="${TPDIR}/${tag}"
+      if [[ -f "${d}/tp_${tag}_tpid_sol.bin" ]]; then echo "  [skip] ${tag}"; return 0; fi
+      cd "$d"
+      OMP_NUM_THREADS=28 TP_OMP_THREADS=28 "${TPID_BIN}" tpid.par.toml 28 > tpid.log 2>&1
+      local rc=$?
+      local res=$(grep -E "Bare masses:|ADM mass" tpid.log | tail -n 3 | tr "\n" " ")
+      local sz=$(du -h "tp_${tag}_tpid_sol.bin" 2>/dev/null | cut -f1)
+      echo "  [done] ${tag} rc=${rc} size=${sz} | ${res}"
+      return $rc
+    }
+    run_one "$tagA" & p1=$!
+    p2=""
+    if [[ -n "$tagB" ]]; then run_one "$tagB" & p2=$!; fi
+    f=0; wait $p1 || f=$((f+1))
+    if [[ -n "$p2" ]]; then wait $p2 || f=$((f+1)); fi
+    exit $f
+  ' _ "${TPDIR}" "${TPID_BIN}" "${tagA}" "${tagB}" &
+  PIDS+=($!)
+done
+
+fail=0
+for pid in "${PIDS[@]}"; do wait "$pid" || fail=$((fail + 1)); done
+t1=$(date +%s)
+echo "=== Phase 3 Round-0 TPID finished in $((t1 - t0))s (failures=${fail}) ==="
+exit "$fail"
