@@ -56,10 +56,91 @@ class WaveformSVDBasis:
 
 
 def matern52(X1, X2, ls):
-    d2 = np.sum((X1[:, None, :] - X2[None, :, :]) ** 2, axis=-1)
-    r = np.sqrt(np.maximum(d2, 0.0)) / max(ls, 1e-6)
+    """Matérn-5/2 kernel supporting BOTH scalar isotropic `ls` and per-dimension anisotropic ARD vector `ls`."""
+    ls_arr = np.asarray(ls, dtype=np.float64)
+    if ls_arr.ndim == 0:
+        d2 = np.sum((X1[:, None, :] - X2[None, :, :]) ** 2, axis=-1)
+        r = np.sqrt(np.maximum(d2, 0.0)) / max(float(ls_arr), 1e-6)
+    else:
+        inv_l = 1.0 / np.maximum(ls_arr.reshape(1, -1), 1e-6)
+        A = X1 * inv_l
+        B = X2 * inv_l
+        d2 = np.sum((A[:, None, :] - B[None, :, :]) ** 2, axis=-1)
+        r = np.sqrt(np.maximum(d2, 0.0))
     s5 = math.sqrt(5.0) * r
     return (1.0 + s5 + (5.0 / 3.0) * r * r) * np.exp(-s5)
+
+
+def _tune_matern52_loo_ard(Xn, Y, w_m, ls_grid, nv_grid, enable_ard=True, reg_l2=0.15):
+    """Unified, strictly fair LOO-CV hyperparameter tuner (used identically by Track A & Track B!):
+      1. Exact energy-weighted analytic LOO-CV grid search over isotropic (ls, nv).
+      2. If enable_ard and n >= max(10, da + 4) (strict degrees-of-freedom guardrail so small-N
+         sets never overfit da+1 ARD parameters!): warm-starts hierarchical-shrinkage regularized
+         Anisotropic ARD optimization from the isotropic optimum, and accepts ARD ONLY when its
+         raw LOO-CV MSE strictly beats isotropic by >= 10% (zero small-N regression!).
+    Returns: (ls_best [float or (D,) ndarray], nv_best [float]).
+    """
+    n, d = Xn.shape
+    best_iso = 1e30
+    best_p = (2.5, 1e-3)
+    for ls in ls_grid:
+        K = matern52(Xn, Xn, ls)
+        for nv in nv_grid:
+            try:
+                L = np.linalg.cholesky(K + nv * np.eye(n))
+                Kinv = np.linalg.solve(L.T, np.linalg.solve(L, np.eye(n)))
+                alpha = Kinv @ Y
+                loo = alpha / np.maximum(np.diag(Kinv)[:, None], 1e-12)
+                sc = float(np.mean(np.sum((loo ** 2) * w_m[None, :], axis=1))) if w_m is not None else float(np.mean(loo ** 2))
+                if sc < best_iso:
+                    best_iso = sc
+                    best_p = (ls, nv)
+            except np.linalg.LinAlgError:
+                continue
+
+    ls_iso, nv_iso = best_p
+    active = np.std(Xn, axis=0) > 1e-6
+    da = int(np.sum(active))
+    if (not enable_ard) or n < max(10, da + 4) or da < 2:
+        return ls_iso, nv_iso
+
+    from scipy.optimize import minimize
+    Xa = Xn[:, active]
+    nv_lo, nv_hi = math.log(min(nv_grid)), math.log(max(nv_grid))
+
+    def eval_raw_mse(inv_ls_a, nv_v):
+        K = matern52(Xa, Xa, 1.0 / np.maximum(inv_ls_a, 1e-4)) + nv_v * np.eye(n)
+        L = np.linalg.cholesky(K)
+        Ki = np.linalg.solve(L.T, np.linalg.solve(L, np.eye(n)))
+        loo = (Ki @ Y) / np.maximum(np.diag(Ki)[:, None], 1e-12)
+        return float(np.mean(np.sum((loo ** 2) * w_m[None, :], axis=1))) if w_m is not None else float(np.mean(loo ** 2))
+
+    def obj(p):
+        lil = np.clip(p[:da], -5.0, 2.2)
+        lnv = float(np.clip(p[da], nv_lo, nv_hi))
+        try:
+            mse = eval_raw_mse(np.exp(lil), math.exp(lnv))
+            # Hierarchical L2 shrinkage toward isotropic prevents small-N ARD overfitting!
+            pen = reg_l2 * float(np.mean((lil - np.mean(lil)) ** 2))
+            return math.log(mse + 1e-12) + pen
+        except np.linalg.LinAlgError:
+            return 1e6
+
+    p0 = np.concatenate([np.full(da, -math.log(max(ls_iso, 1e-3))), [math.log(max(nv_iso, 1e-7))]])
+    r = minimize(obj, p0, method="Powell", options={"maxiter": 260, "ftol": 1e-4})
+    lil_opt = np.clip(r.x[:da], -5.0, 2.2)
+    nv_opt = math.exp(float(np.clip(r.x[da], nv_lo, nv_hi)))
+    try:
+        ard_mse = eval_raw_mse(np.exp(lil_opt), nv_opt)
+    except np.linalg.LinAlgError:
+        return ls_iso, nv_iso
+
+    # Strict guardrail: adopt ARD only when raw LOO-CV improves >= 10% over isotropic!
+    if ard_mse < 0.90 * best_iso:
+        ls_vec = np.full(d, 1e4, dtype=np.float64)  # inactive constant dims get infinite lengthscale
+        ls_vec[active] = np.exp(-lil_opt)
+        return ls_vec, nv_opt
+    return ls_iso, nv_iso
 
 
 # ---------------------------------------------------------------------------
@@ -83,23 +164,12 @@ class FineOnlyGP:
             w_m = w_m / (np.sum(w_m) + 1e-30)
         else:
             w_m = None
-        best_s = 1e30
-        best_p = (2.0, 1e-2)
-        for ls in (0.7, 1.4, 2.5, 4.5, 8.0, 14.0, 24.0):
-            K = matern52(self.Xf_n, self.Xf_n, ls)
-            for nv in (1e-5, 3e-4, 3e-3, 3e-2, 1.5e-1):
-                try:
-                    L = np.linalg.cholesky(K + nv * np.eye(n))
-                    Kinv = np.linalg.solve(L.T, np.linalg.solve(L, np.eye(n)))
-                    alpha = Kinv @ self.Yf
-                    loo = alpha / np.maximum(np.diag(Kinv)[:, None], 1e-12)
-                    sc = float(np.mean(np.sum((loo ** 2) * w_m[None, :], axis=1))) if w_m is not None else float(np.mean(loo ** 2))
-                    if sc < best_s:
-                        best_s = sc
-                        best_p = (ls, nv)
-                except np.linalg.LinAlgError:
-                    continue
-        self.ls, self.noise = best_p
+        self.ls, self.noise = _tune_matern52_loo_ard(
+            self.Xf_n, self.Yf, w_m,
+            ls_grid=(0.7, 1.4, 2.5, 4.5, 8.0, 14.0, 24.0),
+            nv_grid=(1e-5, 3e-4, 3e-3, 3e-2, 1.5e-1),
+            enable_ard=True, reg_l2=0.15,
+        )
         K = matern52(self.Xf_n, self.Xf_n, self.ls) + self.noise * np.eye(n)
         self.L = np.linalg.cholesky(K)
         self.alpha = np.linalg.solve(self.L.T, np.linalg.solve(self.L, self.Yf))
@@ -173,23 +243,12 @@ class MFCoKrigingGP:
             w_m = w_m / (np.sum(w_m) + 1e-30)
         else:
             w_m = None
-        best_sc = 1e30
-        best_pc = (2.5, 1e-3)
-        for ls in (0.8, 1.5, 2.5, 4.5, 8.0, 14.0, 24.0):
-            Kc = matern52(self.Xc_n, self.Xc_n, ls)
-            for nv in (1e-5, 3e-4, 3e-3, 3e-2):
-                try:
-                    L = np.linalg.cholesky(Kc + nv * np.eye(nc))
-                    Kinv = np.linalg.solve(L.T, np.linalg.solve(L, np.eye(nc)))
-                    alpha = Kinv @ self.Yc
-                    loo = alpha / np.maximum(np.diag(Kinv)[:, None], 1e-12)
-                    sc = float(np.mean(np.sum((loo ** 2) * w_m[None, :], axis=1))) if w_m is not None else float(np.mean(loo ** 2))
-                    if sc < best_sc:
-                        best_sc = sc
-                        best_pc = (ls, nv)
-                except np.linalg.LinAlgError:
-                    continue
-        self.ls_c, self.nv_c = best_pc
+        self.ls_c, self.nv_c = _tune_matern52_loo_ard(
+            self.Xc_n, self.Yc, w_m,
+            ls_grid=(0.8, 1.5, 2.5, 4.5, 8.0, 14.0, 24.0),
+            nv_grid=(1e-5, 3e-4, 3e-3, 3e-2),
+            enable_ard=True, reg_l2=0.15,
+        )
         Kc_mat = matern52(self.Xc_n, self.Xc_n, self.ls_c) + self.nv_c * np.eye(nc)
         Lc = np.linalg.cholesky(Kc_mat)
         alpha_c = np.linalg.solve(Lc.T, np.linalg.solve(Lc, self.Yc))
@@ -210,9 +269,13 @@ class MFCoKrigingGP:
         self.s2_d_raw = np.maximum(np.mean(Delta ** 2, axis=0), 1e-6)
         self.gamma_d = float(np.clip(np.median(self.s2_d_raw / self.s2_c), 1e-4, 0.5))
 
+        # Candidate discrepancy lengthscales: both isotropic AND scaled coarse ARD directions (no extra fine-set overfitting!)
+        ls_d_cands = [1.0, 2.0, 4.0, 8.0, 16.0, 24.0]
+        if np.asarray(self.ls_c).ndim > 0:
+            ls_d_cands += [self.ls_c * m for m in (0.25, 0.5, 1.0, 2.0, 4.0)]
         best_sd = 1e30
         best_pd = (3.5, 1e-2)
-        for ls in (1.0, 2.0, 4.0, 8.0, 16.0, 24.0):
+        for ls in ls_d_cands:
             Kd = matern52(self.Xf_n, self.Xf_n, ls)
             for nv in (1e-4, 3e-3, 3e-2, 1.5e-1, 0.5):
                 try:
