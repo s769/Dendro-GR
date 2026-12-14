@@ -27,27 +27,34 @@ def get_squeue_full():
 
 
 def parse_p3_chains():
-    txt = (CDIR / "launch_phase3_r0.sh").read_text()
     chains = []
-    for ln in txt.splitlines():
-        if not ln.startswith("submit_p3_chain "):
+    seen = set()
+    for fname, max_d in (("launch_phase3_r0.sh", "13.0"), ("launch_phase3_w1.sh", "13.5")):
+        p = CDIR / fname
+        if not p.exists():
             continue
-        toks = re.findall(r'"[^"]*"|\S+', ln)[1:]
-        toks = [t.strip('"') for t in toks]
-        cname, tptag, q, sep, pts = toks[0], toks[1], toks[2], toks[3], toks[4]
-        c1x, c1y, c1z, c2x, c2y, c2z = toks[5:11]
-        ls, lb, gwtol, wmax, nodes, np_ = toks[11:17]
-        chains.append({
-            "kind": "p3", "prefix": "p3", "root": P3_ROOT, "cname": cname, "tptag": tptag,
-            "nodes": int(nodes), "np": int(np_), "wall": "1:00:00",
-            "export": (
-                f"ALL,CASE_DIR={P3_ROOT}/runs/{cname},TPID_DIR={P3_ROOT}/tpid/{tptag},TPID_TAG={tptag},"
-                f"Q_VAL={q},SEP_VAL={sep},CHI1_X={c1x},CHI1_Y={c1y},CHI1_Z={c1z},"
-                f"CHI2_X={c2x},CHI2_Y={c2y},CHI2_Z={c2z},PT_SCALE={pts},"
-                f"LEV_SMALL={ls},LEV_BIG={lb},GW_WTOL={gwtol},WTOL_MAX={wmax},"
-                f"T_END=950,CKPT_FREQ=2500,NODES={nodes},NP={np_},MAX_D_UNBOUND=13.0"
-            ),
-        })
+        for ln in p.read_text().splitlines():
+            if not ln.startswith("submit_p3_chain "):
+                continue
+            toks = re.findall(r'"[^"]*"|\S+', ln)[1:]
+            toks = [t.strip('"') for t in toks]
+            cname, tptag, q, sep, pts = toks[0], toks[1], toks[2], toks[3], toks[4]
+            if cname in seen:
+                continue
+            seen.add(cname)
+            c1x, c1y, c1z, c2x, c2y, c2z = toks[5:11]
+            ls, lb, gwtol, wmax, nodes, np_ = toks[11:17]
+            chains.append({
+                "kind": "p3", "prefix": "p3", "root": P3_ROOT, "cname": cname, "tptag": tptag,
+                "nodes": int(nodes), "np": int(np_), "wall": "1:00:00",
+                "export": (
+                    f"ALL,CASE_DIR={P3_ROOT}/runs/{cname},TPID_DIR={P3_ROOT}/tpid/{tptag},TPID_TAG={tptag},"
+                    f"Q_VAL={q},SEP_VAL={sep},CHI1_X={c1x},CHI1_Y={c1y},CHI1_Z={c1z},"
+                    f"CHI2_X={c2x},CHI2_Y={c2y},CHI2_Z={c2z},PT_SCALE={pts},"
+                    f"LEV_SMALL={ls},LEV_BIG={lb},GW_WTOL={gwtol},WTOL_MAX={wmax},"
+                    f"T_END=950,CKPT_FREQ=2500,NODES={nodes},NP={np_},MAX_D_UNBOUND={max_d}"
+                ),
+            })
     return chains
 
 
