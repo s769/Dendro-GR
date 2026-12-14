@@ -1,0 +1,85 @@
+#!/bin/bash
+#SBATCH -A GEO165
+#SBATCH -J dgr_w3_tpid
+#SBATCH -o /lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/oed_live_frontier_q6_12/logs/w3_tpid-%j.out
+#SBATCH -t 0:45:00
+#SBATCH -p batch
+#SBATCH -N 4
+
+set -euo pipefail
+source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh
+ulimit -c 0 2>/dev/null || true
+
+PROOT="/lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/oed_live_frontier_q6_12"
+TPDIR="${PROOT}/tpid"
+mkdir -p "$TPDIR" "${PROOT}/runs" "${PROOT}/logs"
+
+echo "=== Live Frontier q=6..12 OED Campaign — Wave 3 TPID Solve (job ${SLURM_JOB_ID}) ==="
+echo "Nodes: ${SLURM_JOB_NODELIST}  Date: $(date)"
+
+TPID_BIN="${DENDRO_BUILD}/BSSN_GR/tpid"
+GEN_PY="/ccs/home/srvenkat/Dendro-GR/oed-surrogate/make_highq_par.py"
+PY="/ccs/proj/geo165/srvenkat/envs/frontier/h5torch/bin/python3"
+
+CONFIGS=(
+  "w3c1_q8p97_e15_sp03:8.97:8.0:0.0:+0.03:0.922:96,112,12"
+  "w3c2_q9p69_e20_sm01:9.69:8.0:0.0:-0.01:0.893:116,128,12"
+  "w3c3_q10p97_e20_sm04:10.97:8.0:0.0:-0.04:0.897:116,128,12"
+  "w3c4_q10p94_e13_sm09:10.94:8.0:0.0:-0.09:0.933:116,128,12"
+  "w3f2_q8p08_e14_sm17:8.08:8.0:0.0:-0.17:0.926:96,112,12"
+  "fb_w3_1_q9p4_e16_sp12:9.40:8.0:0.0:+0.12:0.915:96,112,12"
+  "fb_w3_2_q9p52_e13_sm12:9.52:8.0:0.0:-0.12:0.934:116,128,12"
+  "fb_w3_3_q7p87_e20_sm14:7.87:8.0:0.0:-0.14:0.893:96,112,12"
+)
+
+for spec in "${CONFIGS[@]}"; do
+  IFS=: read -r tag q sep c1 c2 pts tn <<< "$spec"
+  d="${TPDIR}/${tag}"
+  mkdir -p "$d/aeh" "$d/bah" "$d/cp" "$d/dat" "$d/vtu"
+  "$PY" "$GEN_PY" \
+    --out "$d/tpid.par.toml" --q "$q" --sep "$sep" --chi1 "$c1" --chi2 "$c2" --pt-scale "$pts" \
+    --lev-small 16 --lev-big 14 --tend 1.0 --tpid-prefix "tp_${tag}" --tpid-n "$tn"
+done
+
+t0=$(date +%s)
+PIDS=()
+for ((pair=0; pair<8; pair+=2)); do
+  specA="${CONFIGS[$pair]}"
+  tagA="${specA%%:*}"
+  tagB=""
+  if (( pair + 1 < 8 )); then
+    specB="${CONFIGS[$((pair + 1))]}"
+    tagB="${specB%%:*}"
+  fi
+  srun --exact -N 1 -n 1 -c 56 --gpus=0 bash -lc '
+    TPDIR="$1"; TPID_BIN="$2"; tagA="$3"; tagB="$4"
+    source /ccs/home/srvenkat/Dendro-GR/campaign-notes/env_build_frontier_hip.sh >/dev/null
+    run_one() {
+      local tag="$1"
+      local d="${TPDIR}/${tag}"
+      if [[ -f "${d}/tp_${tag}_tpid_sol.bin" ]] && grep -q "Bare masses:" "${d}/tpid.log" 2>/dev/null; then
+        echo "  [skip] ${tag} already solved"; return 0
+      fi
+      cd "$d"
+      OMP_NUM_THREADS=28 TP_OMP_THREADS=28 "${TPID_BIN}" tpid.par.toml 28 > tpid.log 2>&1
+      local rc=$?
+      local res=$(grep -E "Bare masses:|ADM mass" tpid.log | tail -n 3 | tr "\n" " ")
+      local sz=$(du -h "tp_${tag}_tpid_sol.bin" 2>/dev/null | cut -f1)
+      echo "  [done] ${tag} rc=${rc} size=${sz} | ${res}"
+      return $rc
+    }
+    run_one "$tagA" & p1=$!
+    p2=""
+    if [[ -n "$tagB" ]]; then run_one "$tagB" & p2=$!; fi
+    f=0; wait $p1 || f=$((f+1))
+    if [[ -n "$p2" ]]; then wait $p2 || f=$((f+1)); fi
+    exit $f
+  ' _ "${TPDIR}" "${TPID_BIN}" "${tagA}" "${tagB}" &
+  PIDS+=($!)
+done
+
+fail=0
+for pid in "${PIDS[@]}"; do wait "$pid" || fail=$((fail + 1)); done
+t1=$(date +%s)
+echo "=== Wave 3 TPID batch finished in $((t1 - t0))s (failures=${fail}) ==="
+exit "$fail"
