@@ -233,19 +233,29 @@ def main():
 
         for snr in (30.0, 200.0):
             print(f"\n  Target: {tname} | SNR = {snr:.0f} (LIGO-like)" if snr < 100 else f"\n  Target: {tname} | SNR = {snr:.0f} (LISA-like)")
-            # Exact extrinsic-maximized log-likelihood at EVERY Frontier training simulation!
-            ll_fb = np.array([exact_extrinsic_max_loglike(H_str[i], H_true, snr=snr) for i in ifb])[:, None]
-            ll_c = np.array([exact_extrinsic_max_loglike(H_str[i], H_true, snr=snr) for i in ic])[:, None]
-            ll_f = np.array([exact_extrinsic_max_loglike(H_str[i], H_true, snr=snr) for i in ifi])[:, None]
+            # Textbook fair RIFT-GP (Lange, O'Shaughnessy & Rizzo 2018):
+            # Interpolate bounded smooth mismatch distance d(theta) = sqrt(max(1 - rho_max^2(theta), 0)) in [0, 1]
+            # in 3D intrinsic coordinates (prevents corner overshoot!), then form ln L_hat = -0.5 * SNR^2 * d_hat^2!
+            span = BOX_HI - BOX_LO
+            X3_fb = (th3[ifb] - BOX_LO) / span
+            X3_c  = (th3[ic]  - BOX_LO) / span
+            X3_f  = (th3[ifi] - BOX_LO) / span
+            G3_n  = (G3 - BOX_LO) / span
 
-            # RIFT #1: Fine-Only Direct-NR Likelihood-GP (Track B 7f)
-            gp_rift_fb = FineOnlyGP().fit(Xfb, ll_fb)
-            ll_hat_rift_fb = gp_rift_fb.predict(G7)[0][:, 0]
+            d_fb = np.sqrt(np.clip(-2.0 * np.array([exact_extrinsic_max_loglike(H_str[i], H_true, snr=1.0) for i in ifb]), 0.0, 1.0))[:, None]
+            d_c  = np.sqrt(np.clip(-2.0 * np.array([exact_extrinsic_max_loglike(H_str[i], H_true, snr=1.0) for i in ic]),  0.0, 1.0))[:, None]
+            d_f  = np.sqrt(np.clip(-2.0 * np.array([exact_extrinsic_max_loglike(H_str[i], H_true, snr=1.0) for i in ifi]), 0.0, 1.0))[:, None]
 
-            # RIFT #2: Multifidelity Direct-NR Likelihood-GP (Track A 12c + 4f) — gives RIFT our MF upgrade too!
+            # RIFT #1: Fair Textbook Fine-Only Direct-NR Likelihood-GP (Track B 7f)
+            gp_rift_fb = FineOnlyGP().fit(X3_fb, d_fb)
+            d_hat_fb = np.clip(gp_rift_fb.predict(G3_n)[0][:, 0], 0.0, 1.0)
+            ll_hat_rift_fb = -0.5 * (snr ** 2) * (d_hat_fb ** 2)
+
+            # RIFT #2: Fair Textbook Multifidelity Direct-NR Likelihood-GP (Track A 12c + 4f)
             from mf_surrogates import MFCoKrigingGP
-            gp_rift_mf = MFCoKrigingGP().fit(Xc, ll_c, Xf, ll_f)
-            ll_hat_rift_mf = gp_rift_mf.predict_fine(G7)[0][:, 0]
+            gp_rift_mf = MFCoKrigingGP().fit(X3_c, d_c, X3_f, d_f)
+            d_hat_mf = np.clip(gp_rift_mf.predict_fine(G3_n)[0][:, 0], 0.0, 1.0)
+            ll_hat_rift_mf = -0.5 * (snr ** 2) * (d_hat_mf ** 2)
 
             # Waveform-Level #1: Track B Fine-Only Waveform Surrogate (7f)
             ll_hat_wav_B = np.array([exact_extrinsic_max_loglike(H_grid_B[j], H_true, snr=snr) for j in range(len(G3))])
