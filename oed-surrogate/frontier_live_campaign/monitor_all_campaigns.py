@@ -93,8 +93,11 @@ def main():
     n_run = sum(1 for r in sq if r["state"] == "RUNNING")
     n_pend = sum(1 for r in sq if r["state"] == "PENDING")
     n_nodes_run = sum(r["nodes"] for r in sq if r["state"] == "RUNNING" and not r["name"].startswith("scrab"))
+    from collections import Counter
+    reasons = Counter(r["reason"] for r in sq if r["state"] == "PENDING")
+    rs_str = ", ".join(f"{k}:{v}" for k, v in reasons.most_common(4)) if reasons else "none"
     print("=" * 124)
-    print(f"FRONTIER UNIFIED CAMPAIGN MONITOR | Total squeue: {n_tot}/100 (RUN={n_run}, PEND={n_pend}) | Active Dendro Nodes: {n_nodes_run}")
+    print(f"FRONTIER UNIFIED CAMPAIGN MONITOR | Total squeue: {n_tot}/100 (RUN={n_run}, PEND={n_pend}) | Active Dendro Nodes: {n_nodes_run} | PendReasons: {rs_str}")
     print("=" * 124)
 
     # Check Wave-3 TPID log summary
