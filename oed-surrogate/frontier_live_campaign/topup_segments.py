@@ -44,15 +44,20 @@ def parse_p3_chains():
             seen.add(cname)
             c1x, c1y, c1z, c2x, c2y, c2z = toks[5:11]
             ls, lb, gwtol, wmax, nodes, np_ = toks[11:17]
+            # Post-merger Phase-3 coarse runs reach ~22k El/rk -> 2500 steps takes ~65-75 min > 1h!
+            # Use 2:00:00 wall + CKPT_FREQ=1000 for Phase-3 coarse so they NEVER miss a checkpoint before walltime!
+            n_int = int(nodes)
+            wall_use = "2:00:00" if n_int <= 2 else "1:00:00"
+            ckpt_use = "1000" if n_int <= 2 else "2500"
             chains.append({
                 "kind": "p3", "prefix": "p3", "root": P3_ROOT, "cname": cname, "tptag": tptag,
-                "nodes": int(nodes), "np": int(np_), "wall": "1:00:00",
+                "nodes": n_int, "np": int(np_), "wall": wall_use,
                 "export": (
                     f"ALL,CASE_DIR={P3_ROOT}/runs/{cname},TPID_DIR={P3_ROOT}/tpid/{tptag},TPID_TAG={tptag},"
                     f"Q_VAL={q},SEP_VAL={sep},CHI1_X={c1x},CHI1_Y={c1y},CHI1_Z={c1z},"
                     f"CHI2_X={c2x},CHI2_Y={c2y},CHI2_Z={c2z},PT_SCALE={pts},"
                     f"LEV_SMALL={ls},LEV_BIG={lb},GW_WTOL={gwtol},WTOL_MAX={wmax},"
-                    f"T_END=950,CKPT_FREQ=2500,NODES={nodes},NP={np_},MAX_D_UNBOUND={max_d}"
+                    f"T_END=950,CKPT_FREQ={ckpt_use},NODES={nodes},NP={np_},MAX_D_UNBOUND={max_d}"
                 ),
             })
     return chains
@@ -113,6 +118,7 @@ def main():
     ap.add_argument("--target-pend-coarse", type=int, default=2, help="Target pending segs per active coarse chain")
     ap.add_argument("--target-pend-fine", type=int, default=3, help="Target pending segs per active fine chain")
     ap.add_argument("--max-total-jobs", type=int, default=94, help="Hard squeue cap (Frontier max=100)")
+    ap.add_argument("--fix-ckpt-stall", action="store_true", help="Detect & replace 1h jobs repeating the same ckpt with 2h CKPT_FREQ=1000")
     ap.add_argument("--apply", action="store_true", help="Actually submit/cancel jobs (otherwise dry-run)")
     a = ap.parse_args()
 
@@ -120,6 +126,37 @@ def main():
     cur_total = len(sq)
     chains = parse_p3_chains() + parse_w3_chains()
     print(f"Current squeue: {cur_total}/100 | Cap: {a.max_total_jobs} | Mode: {'APPLY' if a.apply else 'DRY-RUN'}")
+
+    # 0. Optional: detect any active Phase-3 coarse chain stuck repeating the same checkpoint on 1h walltime!
+    if a.fix_ckpt_stall:
+        stalled_cancel = []
+        for ch in chains:
+            if ch["kind"] != "p3" or ch["nodes"] > 2:
+                continue
+            rdir = ch["root"] / "runs" / ch["cname"]
+            if (rdir / "DONE").exists() or (rdir / "FAILED").exists():
+                continue
+            # Check last two finished run_*.log files: did both start from the exact same ckpt_step?
+            rlogs = sorted(rdir.glob("run_*.log"), key=lambda p: p.stat().st_mtime)
+            if len(rlogs) < 2:
+                continue
+            # Check Slurm wrapper out logs for ckpt_step=
+            olgs = sorted((ch["root"] / "logs").glob(f"{ch['cname']}_s*-*.out"), key=lambda p: p.stat().st_mtime)
+            steps = []
+            for lg in olgs[-3:]:
+                m = re.search(r"ckpt_step=(\d+)", lg.read_text(errors="ignore"))
+                if m:
+                    steps.append((lg.name, int(m.group(1))))
+            if len(steps) >= 2 and steps[-1][1] == steps[-2][1] and steps[-1][1] > 0:
+                # Find ALL queued/running jobs for this chain in squeue
+                pat = re.compile(rf"^{re.escape(ch['prefix'])}_{re.escape(ch['cname'])}_s(\d+)$")
+                jids_all = [r["jid"] for r in sq if pat.match(r["name"])]
+                print(f"  [CKPT-STALL] {ch['cname']:22s} repeated ckpt={steps[-1][1]} across {steps[-2][0]} & {steps[-1][0]} -> replace {jids_all} w/ 2h CKPT=1000!")
+                stalled_cancel.extend(jids_all)
+        if stalled_cancel and a.apply:
+            subprocess.check_call(["scancel"] + [str(j) for j in stalled_cancel])
+            sq = get_squeue_full()
+            cur_total = len(sq)
 
     # 1. Cancel superfluous pending segments on any DONE or FAILED runs first!
     to_cancel = []
