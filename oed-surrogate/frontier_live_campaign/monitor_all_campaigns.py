@@ -98,6 +98,23 @@ def main():
     rs_str = ", ".join(f"{k}:{v}" for k, v in reasons.most_common(4)) if reasons else "none"
     print("=" * 124)
     print(f"FRONTIER UNIFIED CAMPAIGN MONITOR | Total squeue: {n_tot}/100 (RUN={n_run}, PEND={n_pend}) | Active Dendro Nodes: {n_nodes_run} | PendReasons: {rs_str}")
+    if n_run == 0 and n_pend > 0:
+        try:
+            st = subprocess.check_output(["squeue", "-u", "srvenkat", "--start", "-h", "-o", "%i|%j|%D|%l|%S|%R"], text=True)
+            prio_lns = [ln for ln in st.strip().splitlines() if "(Priority)" in ln][:8]
+            if prio_lns:
+                print("  [Estimated Start Times for Priority Jobs]")
+                for ln in prio_lns:
+                    print("    " + ln)
+        except Exception:
+            pass
+        try:
+            res = subprocess.check_output(["scontrol", "show", "res", "-o"], text=True)
+            for ln in res.strip().splitlines()[:4]:
+                if ln.strip():
+                    print("  [Reservation] " + ln[:160])
+        except Exception:
+            pass
     print("=" * 124)
 
     # Check Wave-3 TPID log summary
