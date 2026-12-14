@@ -12,17 +12,27 @@ P3_ROOT = Path("/lustre/orion/geo165/proj-shared/srvenkat/Dendro-GR-runs/oed_liv
 
 
 def get_squeue():
-    out = subprocess.check_output(
-        ["squeue", "-u", "srvenkat", "-h", "-o", "%i|%j|%T|%M|%D|%R"], text=True
-    )
-    rows = []
-    for ln in out.strip().splitlines():
-        if not ln.strip():
-            continue
-        p = ln.split("|")
-        if len(p) >= 6:
-            rows.append({"jid": p[0], "name": p[1], "state": p[2], "time": p[3], "nodes": int(p[4]), "reason": p[5]})
-    return rows
+    import time
+    for attempt in range(2):
+        try:
+            out = subprocess.check_output(
+                ["squeue", "-u", "srvenkat", "-h", "-o", "%i|%j|%T|%M|%D|%R"], text=True, timeout=30
+            )
+            rows = []
+            for ln in out.strip().splitlines():
+                if not ln.strip():
+                    continue
+                p = ln.split("|")
+                if len(p) >= 6:
+                    rows.append({"jid": p[0], "name": p[1], "state": p[2], "time": p[3], "nodes": int(p[4]), "reason": p[5]})
+            return rows
+        except Exception as e:
+            if attempt == 0:
+                time.sleep(3)
+            else:
+                print(f"  [WARN] squeue unavailable ({e}); showing disk state only.")
+                return []
+    return []
 
 
 def count_chain_jobs(sq_rows, prefix, cname):
