@@ -191,7 +191,7 @@ def main():
     added = 0
     # Pass 1: give every needing chain up to min(need, 2); Pass 2: give remaining need
     alloc = {ch["cname"]: 0 for _, ch, *_ in plan}
-    for cap_pass in (2, 10):
+    for cap_pass in (1, 2, 3, 10):
         for _, ch, max_seg, last_jid, n_run, n_pend, need in plan:
             rem = min(need, cap_pass) - alloc[ch["cname"]]
             if rem <= 0 or avail <= 0:
@@ -218,7 +218,12 @@ def main():
                 cmd += [f"--dependency={dep}"]
             cmd += [f"--export={ch['export']}", str(CDIR / "run_live_case.job")]
             if a.apply:
-                jid = subprocess.check_output(cmd, text=True).strip()
+                try:
+                    jid = subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT).strip()
+                except subprocess.CalledProcessError as e:
+                    print(f"  [CAP-STOP] sbatch hit limit at {jname}: {(e.output or '').strip().splitlines()[0] if e.output else e}")
+                    print(f"Done (stopped at queue cap)! Added {added} segments.")
+                    return
                 jids.append(jid)
                 dep = f"afterany:{jid}"
             else:
