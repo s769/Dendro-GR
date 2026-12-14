@@ -98,7 +98,7 @@ def eval_wave_metrics(H_pred, H_true):
         f"{ell}{m}": float(np.linalg.norm(H_pred[k] - H_true[k]) / max(float(np.linalg.norm(H_true[k])), 1e-30))
         for k, (ell, m) in enumerate(MODES)
     }
-    return {"mm4": float(mm4), "dA22_pct": float(dA), "per_mode": {f"{l}{m}": float(v) for (l, m), v in pm.items()}, "rel_l2": rl2}
+    return {"mm4": float(mm4), "dA22_pct": float(dA), "per_mode": {str(k).replace("(", "").replace(")", "").replace(",", "").replace(" ", ""): float(v) for k, v in pm.items()}, "rel_l2": rl2}
 
 
 def main():
