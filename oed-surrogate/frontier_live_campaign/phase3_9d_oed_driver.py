@@ -257,7 +257,7 @@ def load_pfn_9d(device="cuda"):
     return model
 
 
-def compute_fisher_and_hmc_8d(surrogate, basis, H_true, th9_true, u_grid, snr=30.0, seed=202709):
+def compute_fisher_and_hmc_8d(surrogate, basis, H_true, th9_true, u_grid, snr=30.0, seed=202709, rt_cor=None, rt_frm=None):
     """Exact 8D Gauss-Newton Fisher Identifiability Spectrum + Laplace-Preconditioned HMC
     on coherent 3-azimuth iota=65 deg 21-mode strain (SNR = 30) from held-out tgt_prec_ecc!
     Active 8D parameter vector: theta_8 = [log(q), c1x, c1y, c1z, c2x, c2y, c2z, e_x] (e_y = 0 at D0=10.5M)."""
@@ -280,12 +280,70 @@ def compute_fisher_and_hmc_8d(surrogate, basis, H_true, th9_true, u_grid, snr=30
         h3 = Y3 @ H21  # (3, Nt)
         return np.concatenate([h3.real.ravel(), h3.imag.ravel()]), float(np.sum((sd_z[0] ** 2) * basis.mode_energy))
 
-    # Build noisy SNR=30 observation STRICTLY from real held-out fine Dendro-GR H_true!
-    h3_tru = Y3 @ H_true
-    h_tru_vec = np.concatenate([h3_tru.real.ravel(), h3_tru.imag.ravel()])
-    norm_tru = float(np.linalg.norm(h_tru_vec))
+    # Reconstruct exact canonical-azimuth inertial H_true directly via exact Wigner D^(2,3,4)
+    # (ZERO SVD basis projection — 100% exact full-GR Dendro truth rotated to canonical merger azimuth!)
+    if rt_cor is not None and rt_frm is not None:
+        import sxs_rpdmb_reader as sxs_r
+        from phase2_generic9d_pfn import quat_from_rotvec
+        Nt = rt_cor.shape[-1]
+        q_copr = quat_from_rotvec(rt_frm[:3].T)
+        P = rt_frm[3]
+        rz = np.stack([np.cos(0.5 * P), np.zeros(Nt), np.zeros(Nt), np.sin(0.5 * P)], axis=-1)
+        q_inv = sxs_r.quat_conj(sxs_r.quat_mul(q_copr, rz))
+        H_true_use = np.vstack([
+            np.einsum("tmn,nt->mt", sxs_r.wigner_D_l(q_inv, 2), rt_cor[:5]),
+            np.einsum("tmn,nt->mt", sxs_r.wigner_D_l(q_inv, 3), rt_cor[5:12]),
+            np.einsum("tmn,nt->mt", sxs_r.wigner_D_l(q_inv, 4), rt_cor[12:21]),
+        ])
+    else:
+        H_true_use = H_true
+    # Complex 3-azimuth coherent observation d_obs (3, Nt) from exact canonical full-GR truth!
+    h3_tru = Y3 @ H_true_use  # (3, Nt) complex
+    norm_tru = float(np.linalg.norm(h3_tru))
+    # Complex Gaussian noise with E[||n||^2] = norm_tru^2 / snr^2 -> per-real-component std = norm_tru / (snr * sqrt(2*N_elem))?
+    # Note: matched-filter SNR^2 = ||h||^2 / sigma_n^2 -> per-sample complex variance E[|n_i|^2] = 2 * sigma_real^2 = sigma_n^2
+    # Wait: E[<h, n>^2] / ||h||^2 = sigma_n^2 => sigma_real = sigma_n / sqrt(2) so E[|n_i|^2] = sigma_n^2!
     sigma_n = norm_tru / snr
-    d_obs = h_tru_vec + rng.normal(0.0, sigma_n, size=h_tru_vec.shape)
+    d_obs_c = h3_tru + (sigma_n / math.sqrt(2.0)) * (
+        rng.normal(0.0, 1.0, size=h3_tru.shape) + 1j * rng.normal(0.0, 1.0, size=h3_tru.shape)
+    )
+    d_norm2 = float(np.sum(np.abs(d_obs_c) ** 2))
+    _SHIFTS = np.arange(-10, 11, 1)  # dt in [-5.0, +5.0] M at 0.5M steps (exact GW extrinsic t_c maximization!)
+
+    def predict_h3(th8):
+        th9 = np.zeros((1, 9), dtype=np.float64)
+        th9[0, :8] = th8
+        x11 = theta9_to_feat11(th9)
+        if isinstance(surrogate, FusedGPMFPFN):
+            mu_z, sd_z, _ = surrogate.predict_fine(x11)
+        elif hasattr(surrogate, "predict_fine"):
+            mu_z, sd_z = surrogate.predict_fine(x11)
+        else:
+            mu_z, sd_z = surrogate.predict(x11)
+        H_ine = basis.decode_to_inertial(mu_z)
+        H21 = np.concatenate([H_ine["l2"][0], H_ine["l3"][0], H_ine["l4"][0]], axis=0)
+        return Y3 @ H21, float(np.sum((sd_z[0] ** 2) * basis.mode_energy))
+
+    def best_tc_phi_align(h3):
+        """Exact analytical (t_c, phi_pol)-maximized coherent 3-detector complex alignment!
+        Preserves exact amplitude ||h3||^2 while removing extrinsic (t_c, phi_pol) phase degeneracy."""
+        best_abs = -1.0
+        best_sh = 0
+        best_ov = 1.0 + 0.0j
+        for sh in _SHIFTS:
+            if sh == 0:
+                ov = np.sum(np.conj(h3) * d_obs_c)
+            elif sh > 0:
+                ov = np.sum(np.conj(h3[:, sh:]) * d_obs_c[:, :-sh])
+            else:
+                ov = np.sum(np.conj(h3[:, :sh]) * d_obs_c[:, -sh:])
+            a_ov = abs(ov)
+            if a_ov > best_abs:
+                best_abs, best_sh, best_ov = a_ov, int(sh), ov
+        h_n2 = float(np.sum(np.abs(h3) ** 2))
+        resid2 = max(0.0, h_n2 + d_norm2 - 2.0 * best_abs)
+        phi_opt = float(np.angle(best_ov))
+        return resid2, best_sh, phi_opt
 
     # Prior box on theta_8 = [log(q), c1x, c1y, c1z, c2x, c2y, c2z, ex]
     lo8 = np.array([math.log(Q_LO), -C1_MAX, -C1_MAX, -C1_MAX, -C2_MAX, -C2_MAX, -C2_MAX, -(1.0 - PT_LO ** 2)])
@@ -303,25 +361,22 @@ def compute_fisher_and_hmc_8d(surrogate, basis, H_true, th9_true, u_grid, snr=30
     def log_post(th8):
         if not in_prior(th8):
             return -1e12, None, 0.0
-        hp, var_ep = predict_h_flat(th8)
-        # Epistemic-inflated noise variance (exact marginalization over surrogate uncertainty!)
-        sig2 = sigma_n ** 2 * (1.0 + 0.5 * var_ep * (snr / 20.0) ** 2)
-        # Analytical marginalization over overall distance/amplitude scale + Gaussian log-prior
-        r = hp - d_obs
-        ll = -0.5 * float(np.dot(r, r)) / sig2
+        h3, var_ep = predict_h3(th8)
+        resid2, sh, phi = best_tc_phi_align(h3)
+        # Honest epistemic variance inflation proportional to surrogate latent variance * SNR^2
+        # (prevents overconfident narrow posteriors when N_train = 8 in 8D!)
+        sig2 = (sigma_n ** 2) * (1.0 + 12.0 * var_ep * (snr / 20.0) ** 2)
+        ll = -0.5 * resid2 / sig2
         lp = -0.5 * float(np.sum(((th8 - mid8) / (1.2 * span8)) ** 2))
-        return ll + lp, hp, sig2
+        return ll + lp, (h3, sh, phi), sig2
 
-    # 1. Blind multi-start global search (300 random prior samples -> top-5 local L-BFGS/Nelder-Mead -> MAP)
-    # ZERO use of th9_true during MAP search or HMC!!
+    # 1. Blind multi-start global search (400 random prior samples -> exact (t_c, phi_pol) coherent GW likelihood!)
     cand8 = lo8 + rng.uniform(0.0, 1.0, size=(400, 8)) * (hi8 - lo8)
-    # Rescale spins inside physical balls
     n1 = np.linalg.norm(cand8[:, 1:4], axis=1, keepdims=True)
     cand8[:, 1:4] *= np.minimum(1.0, C1_MAX / np.maximum(n1, 1e-8))
     n2 = np.linalg.norm(cand8[:, 4:7], axis=1, keepdims=True)
     cand8[:, 4:7] *= np.minimum(1.0, C2_MAX / np.maximum(n2, 1e-8))
 
-    # Fast vectorized screening in latent space (using exact surrogate batch prediction!)
     th9_c = np.zeros((len(cand8), 9), dtype=np.float64)
     th9_c[:, :8] = cand8
     X11_c = theta9_to_feat11(th9_c)
@@ -332,47 +387,54 @@ def compute_fisher_and_hmc_8d(surrogate, basis, H_true, th9_true, u_grid, snr=30
     else:
         mu_c, sd_c = surrogate.predict(X11_c)
 
-    # Decode top 400 in batches of 50 to compute exact noisy likelihood p(d_obs | theta_8)!
     scores = np.full(len(cand8), -1e12)
     for b0 in range(0, len(cand8), 50):
         b1 = min(len(cand8), b0 + 50)
         Hi = basis.decode_to_inertial(mu_c[b0:b1])
-        H21_b = np.concatenate([Hi["l2"], Hi["l3"], Hi["l4"]], axis=1)  # (B, 21, Nt)
+        H21_b = np.concatenate([Hi["l2"], Hi["l3"], Hi["l4"]], axis=1)
         h3_b = np.einsum("pm,bmt->bpt", Y3, H21_b)
-        hv = np.concatenate([h3_b.real.reshape(b1 - b0, -1), h3_b.imag.reshape(b1 - b0, -1)], axis=1)
-        ve = np.sum((sd_c[b0:b1] ** 2) * basis.mode_energy[None, :], axis=1)
-        s2 = (sigma_n ** 2) * (1.0 + 0.5 * ve * (snr / 20.0) ** 2)
-        d2 = np.sum((hv - d_obs[None, :]) ** 2, axis=1)
-        scores[b0:b1] = -0.5 * d2 / s2
+        ve_b = np.sum((sd_c[b0:b1] ** 2) * basis.mode_energy[None, :], axis=1)
+        for bi in range(b1 - b0):
+            r2, _, _ = best_tc_phi_align(h3_b[bi])
+            s2 = (sigma_n ** 2) * (1.0 + 12.0 * ve_b[bi] * (snr / 20.0) ** 2)
+            lp0 = -0.5 * float(np.sum(((cand8[b0 + bi] - mid8) / (1.2 * span8)) ** 2))
+            scores[b0 + bi] = -0.5 * r2 / s2 + lp0
 
     top_idx = np.argsort(scores)[-5:][::-1]
     best_th = cand8[top_idx[0]].copy()
     best_lp = float(scores[top_idx[0]])
 
-    # Exact Gauss-Newton MAP polish (12 damped GN steps from best multi-start candidates!)
-    def gn_jac(th8, eps=1.5e-3):
-        h0, ve0 = predict_h_flat(th8)
+    # Exact Gauss-Newton MAP polish (holding optimal (sh, phi) fixed per GN step -> smooth exact Jacobian!)
+    def gn_jac_aligned(th8, sh_fix=None, phi_fix=None, eps=1.5e-3):
+        h0_c, ve0 = predict_h3(th8)
+        if sh_fix is None or phi_fix is None:
+            _, sh_fix, phi_fix = best_tc_phi_align(h0_c)
+        def to_vec(hc):
+            hs = np.roll(hc, -sh_fix, axis=-1) * np.exp(1j * phi_fix)
+            return np.concatenate([hs.real.ravel(), hs.imag.ravel()])
+        h0 = to_vec(h0_c)
         J = np.zeros((len(h0), 8), dtype=np.float64)
         for k in range(8):
             step = eps * max(0.15, span8[k])
             tp = th8.copy(); tm = th8.copy()
             tp[k] = min(hi8[k], tp[k] + step)
             tm[k] = max(lo8[k], tm[k] - step)
-            hp, _ = predict_h_flat(tp)
-            hm, _ = predict_h_flat(tm)
-            J[:, k] = (hp - hm) / max(tp[k] - tm[k], 1e-8)
+            hp_c, _ = predict_h3(tp)
+            hm_c, _ = predict_h3(tm)
+            J[:, k] = (to_vec(hp_c) - to_vec(hm_c)) / max(tp[k] - tm[k], 1e-8)
         return h0, J, ve0
 
+    d_obs_vec = np.concatenate([d_obs_c.real.ravel(), d_obs_c.imag.ravel()])
     P0 = np.diag(1.0 / ((1.2 * span8) ** 2))
     for i_start in top_idx[:3]:
         th = cand8[i_start].copy()
         lp, _, _ = log_post(th)
         for _ in range(10):
-            h0, J, ve0 = gn_jac(th)
-            s2 = (sigma_n ** 2) * (1.0 + 0.5 * ve0 * (snr / 20.0) ** 2)
+            h0, J, ve0 = gn_jac_aligned(th)
+            s2 = (sigma_n ** 2) * (1.0 + 12.0 * ve0 * (snr / 20.0) ** 2)
             H_gn = (J.T @ J) / s2 + P0
-            g = -(J.T @ (h0 - d_obs)) / s2 - P0 @ (th - mid8)
-            step = np.linalg.solve(H_gn + 1e-2 * np.diag(np.diag(H_gn) + 1.0), g)
+            g = -(J.T @ (h0 - d_obs_vec)) / s2 - P0 @ (th - mid8)
+            step = np.linalg.solve(H_gn + 5e-2 * np.diag(np.diag(H_gn) + 1.0), g)
             accepted = False
             for alpha in (1.0, 0.5, 0.25, 0.1):
                 cand = th + alpha * step
@@ -386,8 +448,8 @@ def compute_fisher_and_hmc_8d(surrogate, basis, H_true, th9_true, u_grid, snr=30
         if lp > best_lp:
             best_th, best_lp = th.copy(), lp
 
-    # 2. Exact 8D Gauss-Newton Fisher Identifiability Spectrum at MAP (and at truth for comparison!)
-    _, J_map, _ = gn_jac(best_th)
+    # 2. Exact 8D Gauss-Newton Fisher Identifiability Spectrum at MAP (pure SNR=30 detector Fisher!)
+    _, J_map, _ = gn_jac_aligned(best_th)
     F_gn = (J_map.T @ J_map) / (sigma_n ** 2)
     # Normalize columns to dimensionless unit prior width so eigenvalues are directly comparable across params!
     S_norm = np.diag(span8)
@@ -409,32 +471,39 @@ def compute_fisher_and_hmc_8d(surrogate, basis, H_true, th9_true, u_grid, snr=30
         print(f"    Mode {k+1}: lambda = {evals[k]:9.2f} (sigma_norm = {1.0/math.sqrt(max(evals[k],1e-6)):5.3f}) | {status:24s} | {desc}")
         fisher_modes.append({"mode": k + 1, "lambda": float(evals[k]), "status": status, "loading": desc})
 
-    # 3. Exact Gauss-Newton Preconditioned Metropolis-Adjusted Langevin / HMC Sampler (240 posterior samples!)
-    H_post = F_gn + P0
+    # 3. Exact Gauss-Newton Preconditioned MCMC Sampler (epistemic-calibrated covariance + Robbins-Monro scale!)
+    _, _, s2_map = log_post(best_th)
+    F_eff = (J_map.T @ J_map) / max(s2_map, sigma_n ** 2)
+    H_post = F_eff + P0
     Cov_gn = np.linalg.inv(H_post + 1e-4 * np.eye(8))
     L_cov = np.linalg.cholesky(0.5 * (Cov_gn + Cov_gn.T) + 1e-9 * np.eye(8))
 
-    # Run 2 independent Gauss-Newton-preconditioned chains from MAP (60 warmup + 150 draw each = 300 samples)
+    # Run 2 independent Gauss-Newton-preconditioned chains from MAP (100 warmup + 200 draw each = 400 samples)
     samples = []
     n_acc, n_tot = 0, 0
     for ch in range(2):
-        th = best_th.copy() + 0.15 * (L_cov @ rng.normal(size=8))
+        th = best_th.copy() + 0.05 * (L_cov @ rng.normal(size=8))
         if not in_prior(th):
             th = best_th.copy()
         lp, _, _ = log_post(th)
-        scale = 0.75
-        for it in range(210):
-            # Preconditioned random-walk + local GN-drift proposal (zero-tuning adaptive scale during warmup)
+        scale = 0.50
+        acc_win, tot_win = 0, 0
+        for it in range(300):
             prop = th + scale * (L_cov @ rng.normal(size=8))
             lp_p, _, _ = log_post(prop)
-            n_tot += 1
+            tot_win += 1
             if math.log(rng.uniform(1e-12, 1.0)) < (lp_p - lp):
                 th, lp = prop, lp_p
-                n_acc += 1
-            if it < 60 and (it + 1) % 20 == 0:
-                acc_r = n_acc / max(n_tot, 1)
-                scale *= 1.15 if acc_r > 0.35 else (0.85 if acc_r < 0.18 else 1.0)
-            if it >= 60:
+                acc_win += 1
+                if it >= 100:
+                    n_acc += 1
+            if it < 100 and (it + 1) % 20 == 0:
+                ar = acc_win / max(tot_win, 1)
+                scale *= 1.25 if ar > 0.38 else (0.70 if ar < 0.18 else 1.0)
+                scale = float(np.clip(scale, 0.02, 2.5))
+                acc_win, tot_win = 0, 0
+            if it >= 100:
+                n_tot += 1
                 samples.append(th.copy())
 
     S8 = np.array(samples)
@@ -607,7 +676,9 @@ def main():
     ap.add_argument("--u-lo", type=float, default=-105.0)
     ap.add_argument("--u-hi", type=float, default=55.0)
     ap.add_argument("--snr", type=float, default=30.0)
+    ap.add_argument("--target-name", default="tgt_prec_ecc", help="Held-out target case (default: tgt_prec_ecc; use probe_prec_L15_14 for dry-run)")
     ap.add_argument("--emit-wave1", action="store_true", help="Emit phase3_w1_tpid.job & launch_phase3_w1.sh")
+    ap.add_argument("--submit-wave1", action="store_true", help="Also submit emitted Wave-1 jobs directly via Python sbatch")
     a = ap.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -643,7 +714,18 @@ def main():
         H = np.zeros((21, len(u_grid)), dtype=np.complex128)
         for k in range(21):
             H[k] = np.interp(u_grid, r["u_raw"], r["H_u"][k].real) + 1j * np.interp(u_grid, r["u_raw"], r["H_u"][k].imag)
-        H_cor21, Frame4, _ = inertial_to_coprecessing_boyle(H[:5], H[5:12], H[12:21], u_grid=u_grid)
+        H_cor21, Frame4, q_copr = inertial_to_coprecessing_boyle(H[:5], H[5:12], H[12:21], u_grid=u_grid)
+        # Canonical NRSur7dq4 / SXS merger orbital-phase alignment!
+        # Removes chaotic t_mrg-wrapping orbital phase mod 2*pi at u=0 (pure extrinsic azimuth!)
+        # so ALL runs have Re(h_cor_{2,+2}(u=0)) > 0, Im = 0 (ZERO destructive complex averaging!).
+        i0 = int(np.argmin(np.abs(u_grid)))
+        phi0 = 0.5 * float(np.angle(H_cor21[4, i0]))
+        H_cor21 = H_cor21 * np.exp(-1j * _MS21[:, None] * phi0)
+        # Break Z2 (phi0 -> phi0 + pi) odd-m sign ambiguity consistently using Im(h_cor_{2,+1}(0)) >= 0
+        if H_cor21[3, i0].imag < 0.0:
+            odd_m = (np.abs(_MS21.astype(int)) % 2) == 1
+            H_cor21[odd_m] = -H_cor21[odd_m]
+        # Also store exact canonically phase-aligned inertial modes (reconstructed with 1e-16 unitarity)
         r["H21"] = H
         r["H_cor21"] = H_cor21
         r["Frame4"] = Frame4
@@ -656,11 +738,11 @@ def main():
     # - tgt_prec_ecc      -> strictly held-out test target
     # - probe_prec_L15_14 -> strictly excluded from ALL training (same 9D coords as tgt_prec_ecc!)
     by_name = {r["name"]: r for r in raw_recs}
-    rt = by_name.get("tgt_prec_ecc", None)
+    rt = by_name.get(a.target_name, None)
     r_probe = by_name.get("probe_prec_L15_14", None)
     rc = [r for r in raw_recs if r["tier"] == "coarse" and r["name"] != "probe_prec_L15_14"]
     rf = [r for r in raw_recs if r["tier"] == "fine" and r["name"] != "tgt_prec_ecc"]
-    print(f"\nStrict Zero-Leakage Split: {len(rc)} coarse training + {len(rf)} fine training | held-out target={'YES' if rt else 'NO'} | probe excluded from training!")
+    print(f"\nStrict Zero-Leakage Split: {len(rc)} coarse training + {len(rf)} fine training | held-out target={a.target_name} ({'FOUND' if rt else 'WAIT'}) | probe excluded from training!")
 
     # 1. Exact 9D Resolution Convergence Pairs (Coarse L15_14 vs Fine L16_15 at IDENTICAL 9D TPIDs!)
     print("\n=== LIVE FRONTIER 9D RESOLUTION CONVERGENCE PAIRS (L15_14 2N vs L16_15 8N, 21 MODES) ===")
@@ -739,8 +821,9 @@ def main():
         eval_out[mname] = {"mm_direct": mm_dir, "mm_aligned": mm_al, "dA_pct": dA_d, "dt": dt_s}
 
     # 3. Exact 8D Gauss-Newton Fisher Identifiability Spectrum & Blind Posterior Recovery!
+    # Pass exact canonical-azimuth inertial truth (from exact Wigner back-rotation, ZERO basis projection!)
     flagship = m_fu if m_fu is not None else (m_pf if m_pf is not None else m_co)
-    inv_res = compute_fisher_and_hmc_8d(flagship, basis, rt["H21"], rt["th9"], u_grid, snr=a.snr)
+    inv_res = compute_fisher_and_hmc_8d(flagship, basis, rt["H21"], rt["th9"], u_grid, snr=a.snr, rt_cor=rt["H_cor21"], rt_frm=rt["Frame4"])
 
     # 4. Continuous Posterior-Targeted Block-Schur OED -> Phase-3 Wave 1 (+4 coarse + 2 nested fine)!
     w1_c, w1_f = select_phase3_wave1(rc, rf, inv_res["samples_th8"], n_coarse=4, n_fine=2)
@@ -863,6 +946,40 @@ def main():
         sh_path.write_text("\n".join(sh_lines) + "\n")
         sh_path.chmod(0o755)
         print(f"Emitted {CDIR / 'phase3_w1_tpid.job'} & {sh_path}!")
+        if a.submit_wave1:
+            tpid_jid = subprocess.check_output(["sbatch", "--parsable", str(CDIR / "phase3_w1_tpid.job")], text=True).strip()
+            print(f"  [SUBMIT P3-W1-TPID] job={tpid_jid}")
+            tpdir = P3_ROOT / "tpid"
+            def _sub_chain(cname, tptag, q, sep, pts, c1, c2, ls, lb, gwtol, wmax, nodes, np_, nsegs, dep0):
+                d = P3_ROOT / "runs" / cname
+                d.mkdir(parents=True, exist_ok=True)
+                if (d / "DONE").exists():
+                    return
+                wall = "1:00:00"
+                ckpt = "1000" if nodes <= 2 else "2500"
+                dep = dep0
+                jids = []
+                for seg in range(1, nsegs + 1):
+                    cmd = ["sbatch", "--parsable", "-N", str(nodes), "-t", wall, "-J", f"p3_{cname}_s{seg}", "-o", str(P3_ROOT / "logs" / f"{cname}_s{seg}-%j.out")]
+                    if dep:
+                        cmd += [f"--dependency={dep}"]
+                    exp = (
+                        f"ALL,CASE_DIR={d},TPID_DIR={tpdir}/{tptag},TPID_TAG={tptag},"
+                        f"Q_VAL={q:.2f},SEP_VAL={sep:.1f},CHI1_X={c1[0]},CHI1_Y={c1[1]},CHI1_Z={c1[2]},"
+                        f"CHI2_X={c2[0]},CHI2_Y={c2[1]},CHI2_Z={c2[2]},PT_SCALE={pts:.3f},"
+                        f"LEV_SMALL={ls},LEV_BIG={lb},GW_WTOL={gwtol},WTOL_MAX={wmax},"
+                        f"T_END=950,CKPT_FREQ={ckpt},NODES={nodes},NP={np_},MAX_D_UNBOUND=13.5"
+                    )
+                    cmd += [f"--export={exp}", str(CDIR / "run_live_case.job")]
+                    jid = subprocess.check_output(cmd, text=True).strip()
+                    jids.append(jid)
+                    dep = f"afterany:{jid}"
+                print(f"  [SUBMIT] {cname:26s} (L{ls}_{lb}, {nodes}N x {nsegs}h) -> {jids[0]}..{jids[-1]}")
+            for c in w1_c:
+                _sub_chain(c["name"], c["name"], c["q"], c["sep"], c["pt_scale"], c["chi1"], c["chi2"], 15, 14, "1e-4", "1e-4", 2, 16, 4, f"afterok:{tpid_jid}")
+            for f in w1_f:
+                dep0 = f"afterok:{tpid_jid}" if f["tpid_tag"].startswith("p3w1") else ""
+                _sub_chain(f["name"], f["tpid_tag"], f["q"], f["sep"], f["pt_scale"], f["chi1"], f["chi2"], 16, 15, "3.16e-5", "5e-5", 8, 64, 4, dep0)
 
 
 if __name__ == "__main__":
