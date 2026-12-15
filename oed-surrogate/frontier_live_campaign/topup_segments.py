@@ -57,7 +57,7 @@ def parse_p3_chains():
                     f"Q_VAL={q},SEP_VAL={sep},CHI1_X={c1x},CHI1_Y={c1y},CHI1_Z={c1z},"
                     f"CHI2_X={c2x},CHI2_Y={c2y},CHI2_Z={c2z},PT_SCALE={pts},"
                     f"LEV_SMALL={ls},LEV_BIG={lb},GW_WTOL={gwtol},WTOL_MAX={wmax},"
-                    f"T_END=950,CKPT_FREQ={ckpt_use},NODES={nodes},NP={np_},MAX_D_UNBOUND={max_d}"
+                    f"T_END=1200,CKPT_FREQ={ckpt_use},NODES={nodes},NP={np_},MAX_D_UNBOUND={max_d}"
                 ),
             })
     return chains
@@ -173,9 +173,18 @@ def main():
             cur_total = len(sq)
 
     # 1. Cancel superfluous pending segments on any DONE or FAILED runs first!
+    # Also ensure long-inspiral active Phase-3 runs (e.g. p3c09 > 750M) have BSSN_RK_TIME_END >= 1200 in local.par.toml!
     to_cancel = []
     for ch in chains:
         rdir = ch["root"] / "runs" / ch["cname"]
+        if ch["kind"] == "p3" and not (rdir / "DONE").exists() and not (rdir / "FAILED").exists():
+            parf = rdir / "local.par.toml"
+            if parf.exists():
+                ptxt = parf.read_text()
+                m_te = re.search(r"BSSN_RK_TIME_END\s*=\s*([0-9.]+)", ptxt)
+                if m_te and float(m_te.group(1)) < 1199.0 and a.apply:
+                    parf.write_text(re.sub(r"BSSN_RK_TIME_END\s*=\s*[0-9.]+", "BSSN_RK_TIME_END = 1200.0", ptxt))
+                    print(f"  [T_END-BUMP] {ch['cname']}: BSSN_RK_TIME_END {m_te.group(1)} -> 1200.0 (ringdown watchdog still stops at tm+205M)")
         if (rdir / "DONE").exists() or (rdir / "FAILED").exists():
             _, _, _, _, pj = find_chain_state(sq, ch["prefix"], ch["cname"], rdir)
             if pj:
