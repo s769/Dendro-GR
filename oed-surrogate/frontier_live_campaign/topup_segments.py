@@ -44,10 +44,10 @@ def parse_p3_chains():
             seen.add(cname)
             c1x, c1y, c1z, c2x, c2y, c2z = toks[5:11]
             ls, lb, gwtol, wmax, nodes, np_ = toks[11:17]
-            # Post-merger Phase-3 coarse runs reach ~22k El/rk -> 2500 steps takes ~65-75 min > 1h!
-            # Use 2:00:00 wall + CKPT_FREQ=1000 for Phase-3 coarse so they NEVER miss a checkpoint before walltime!
+            # Use 1:00:00 wall (fits Frontier 1h backfill slots immediately!) + CKPT_FREQ=1000
+            # (at 24k El/rk, 1000 steps takes ~25 min << 60 min, so it NEVER stalls a checkpoint!).
             n_int = int(nodes)
-            wall_use = "2:00:00" if n_int <= 2 else "1:00:00"
+            wall_use = "1:00:00"
             ckpt_use = "1000" if n_int <= 2 else "2500"
             chains.append({
                 "kind": "p3", "prefix": "p3", "root": P3_ROOT, "cname": cname, "tptag": tptag,
@@ -118,7 +118,8 @@ def main():
     ap.add_argument("--target-pend-coarse", type=int, default=2, help="Target pending segs per active coarse chain")
     ap.add_argument("--target-pend-fine", type=int, default=3, help="Target pending segs per active fine chain")
     ap.add_argument("--max-total-jobs", type=int, default=94, help="Hard squeue cap (Frontier max=100)")
-    ap.add_argument("--fix-ckpt-stall", action="store_true", help="Detect & replace 1h jobs repeating the same ckpt with 2h CKPT_FREQ=1000")
+    ap.add_argument("--fix-ckpt-stall", action="store_true", help="Detect & replace 1h jobs repeating the same ckpt with CKPT_FREQ=1000")
+    ap.add_argument("--requeue-2h-to-1h", action="store_true", help="Replace pending 2:00:00 Phase-3 coarse jobs with 1:00:00 CKPT_FREQ=1000 for faster backfill")
     ap.add_argument("--apply", action="store_true", help="Actually submit/cancel jobs (otherwise dry-run)")
     a = ap.parse_args()
 
@@ -155,6 +156,19 @@ def main():
                 stalled_cancel.extend(jids_all)
         if stalled_cancel and a.apply:
             subprocess.check_call(["scancel"] + [str(j) for j in stalled_cancel])
+            sq = get_squeue_full()
+            cur_total = len(sq)
+
+    if a.requeue_2h_to_1h:
+        out_l = subprocess.check_output(["squeue", "-u", "srvenkat", "-h", "-o", "%i|%j|%T|%l"], text=True)
+        to_swap = []
+        for ln in out_l.strip().splitlines():
+            p = ln.split("|")
+            if len(p) >= 4 and p[2] == "PENDING" and p[3] == "2:00:00" and p[1].startswith("p3_"):
+                print(f"  [BACKFILL-OPT] cancel 2h pending {p[0]} ({p[1]}) -> requeue as 1:00:00 CKPT=1000")
+                to_swap.append(p[0])
+        if to_swap and a.apply:
+            subprocess.check_call(["scancel"] + to_swap)
             sq = get_squeue_full()
             cur_total = len(sq)
 

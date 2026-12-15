@@ -837,7 +837,7 @@ def main():
             '  local dep="$dep0"; local jids=()',
             '  for (( seg=1; seg<=nsegs; seg++ )); do',
             '    local da=(); [[ -n "$dep" ]] && da=(--dependency="$dep")',
-            '    local wall="1:00:00"; local ckpt="2500"; (( nodes <= 2 )) && { wall="2:00:00"; ckpt="1000"; }',
+            '    local wall="1:00:00"; local ckpt="2500"; (( nodes <= 2 )) && { ckpt="1000"; }',
             '    local jid=$(sbatch --parsable -N "$nodes" -t "$wall" -J "p3_${cname}_s${seg}" -o "${PROOT}/logs/${cname}_s${seg}-%j.out" "${da[@]}" \\',
             '      --export="ALL,CASE_DIR=${d},TPID_DIR=${TPDIR}/${tptag},TPID_TAG=${tptag},Q_VAL=${q},SEP_VAL=${sep},CHI1_X=${c1x},CHI1_Y=${c1y},CHI1_Z=${c1z},CHI2_X=${c2x},CHI2_Y=${c2y},CHI2_Z=${c2z},PT_SCALE=${pts},LEV_SMALL=${ls},LEV_BIG=${lb},GW_WTOL=${gwtol},WTOL_MAX=${wmax},T_END=950,CKPT_FREQ=${ckpt},NODES=${nodes},NP=${np},MAX_D_UNBOUND=13.5" \\',
             '      "${CDIR}/run_live_case.job")',
